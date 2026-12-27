@@ -1,9 +1,9 @@
-name: Single site UI
+name: MiniChat iOS UI
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['Client/**', 'compile.sh', '.github/workflows/ui.yml']
+    paths: ['Client/**', 'compile.sh', 'containers.py', 'Tests/**']
   workflow_call:
 permissions:
   contents: read
@@ -23,6 +23,7 @@ jobs:
           name: native-ui
           path: |
             build/MiniChat.dylib
+            build/context/
             build/engine-tag
             build/base-commit
             build/firefox-commit
