@@ -46,6 +46,12 @@ def verify():
                     modes=set(info.get('UISupportedInterfaceOrientations~'+family,info.get('UISupportedInterfaceOrientations',[])))
                     require({'UIInterfaceOrientation'+x for x in ('Portrait','LandscapeLeft','LandscapeRight')} <= modes,
                             'Missing orientation for '+family)
+        for filename,expected in icons():
+            data=z.read(APP+filename)
+            require(data==expected,'Icon mismatch: '+filename)
+            with Image.open(BytesIO(data)) as icon:
+                require(icon.mode=='RGB' and icon.size==(ICON_SIZES[filename],)*2,'Incorrect icon dimensions')
+        print('PASS: phone and tablet icon sizes, identical IPA and TIPA')
         pages=0
         for name in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib']:
             require(z.getinfo(APP+name).external_attr>>16 & 0o111,'Not executable')

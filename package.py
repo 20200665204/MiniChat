@@ -4,7 +4,8 @@ import sys, os, shutil, plistlib, hashlib, zipfile, json, subprocess, re, dateti
 sys.path.insert(0, '.buildlibs')
 import lief
 import containers
-from PIL import Image, ImageDraw
+from PIL import Image
+from io import BytesIO
 
 BASE='minh-ton/reynard-browser'
 REPO='20200665204/MiniChat'
@@ -58,20 +59,16 @@ def prepare_ui(tag):
     run(LDID,'-S','-I'+BUNDLE+'.ui',temp)
     return temp.read_bytes()
 
-def icon(n):
-    # Original vector-style chat bubble with a four-point star.
-    g=Image.new('RGB',(1024,1024))
-    d=ImageDraw.Draw(g)
-    for y in range(1024):
-        t=y/1023
-        d.line((0,y,1024,y),fill=(int(23-18*t),int(182-75*t),int(154-45*t)))
-    d.rounded_rectangle((171,201,853,762),radius=231,fill='white')
-    d.polygon([(267,638),(230,851),(493,726)],fill='white')
-    d.polygon([(514,296),(573,425),(702,485),(573,541),(514,674),(455,541),(324,485),(455,425)],fill=(12,141,127))
-    import io
-    buf=io.BytesIO()
-    g.resize((n,n),Image.Resampling.LANCZOS).save(buf,format='PNG')
-    return buf.getvalue()
+ICON_SIZES = {f'Mini{pt}@{scale}x.png':pt*scale for pt in (20,29,40,60) for scale in (2,3)}
+ICON_SIZES.update({'Mini76@2x~ipad.png':152,'Mini83@2x~ipad.png':167})
+
+def icons():
+    with Image.open(Path(__file__).parent/'Assets'/'MiniChat.png') as artwork:
+        require(artwork.width==artwork.height and artwork.width>=1024 and artwork.mode=='RGB','Invalid icon master')
+        for filename,size in ICON_SIZES.items():
+            buf=BytesIO()
+            artwork.resize((size,size),Image.Resampling.LANCZOS).save(buf,format='PNG')
+            yield filename,buf.getvalue()
 
 def entitlement(path):
     return plistlib.loads(run(LDID,'-e',path))
@@ -129,16 +126,15 @@ def pack(tag,digest):
         for item in (pl,helper):
             item['CFBundleShortVersionString']=version
             item['CFBundleVersion']=version
-        pl['CFBundleIcons']={'CFBundlePrimaryIcon':{'CFBundleIconFiles':['Mini60']}}
-        pl['CFBundleIcons~ipad']={'CFBundlePrimaryIcon':{'CFBundleIconFiles':['Mini60','Mini76','Mini83']}}
+        pl['CFBundleIcons']={'CFBundlePrimaryIcon':{'CFBundleIconFiles':['Mini20','Mini29','Mini40','Mini60']}}
+        pl['CFBundleIcons~ipad']={'CFBundlePrimaryIcon':{'CFBundleIconFiles':['Mini20','Mini29','Mini40','Mini76','Mini83']}}
         edits={'Info.plist':plistlib.dumps(pl),HELP+'Info.plist':plistlib.dumps(helper),
                'Reynard':signed(z,'','Reynard',BUNDLE),
                HELP+'Reynard Helper':signed(z,HELP,'Reynard Helper',BUNDLE+'.Helper'),
                'Frameworks/MiniChat.dylib':ui}
         for rel,local in containers.FILES.items():
             edits[containers.ROOT+rel]=(CACHE/'context'/local).read_bytes()
-        for filename,n in [('Mini60@2x',120),('Mini60@3x',180),('Mini76@2x~ipad',152),('Mini83@2x~ipad',167)]:
-            edits[filename+'.png']=icon(n)
+        edits.update(icons())
         with zipfile.ZipFile(appFile,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as out:
             for i in z.infolist():
                 rel=i.filename.removeprefix(APP)
@@ -152,7 +148,7 @@ def pack(tag,digest):
     row=dict(version=version,date=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              minOSVersion='15.0',size=appFile.stat().st_size,sha256=sha(appFile),upstreamSHA256=digest,
              downloadURL=f'https://github.com/{REPO}/releases/download/v{version}/MiniChat.tipa',
-             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. iPad 使用平板宽度，iPhone 横屏保持紧凑。优化旋转、键盘避让和平台切换。请用 TrollStore 覆盖安装，保留登录数据。')
+             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 换用青绿色双气泡图标。iPad 使用平板宽度，iPhone 横屏保持紧凑。优化旋转、键盘避让和平台切换。请用 TrollStore 覆盖安装，保留登录数据。')
     feed=dict(apps=[dict(name='MiniChat',bundleIdentifier=BUNDLE,trollstore=[row],versions=[],jailbroken=[])])
     (OUT/'updatefeed.json').write_text(json.dumps(feed,indent=2,ensure_ascii=False),encoding='utf-8')
     for key in ['base-commit','firefox-commit']:
