@@ -51,3 +51,19 @@ precondition(ChatPlatform.chatGPT.initialURL(reachedChatHome: false) == ChatPlat
 precondition(ChatPlatform.chatGPT.initialURL(reachedChatHome: true) == ChatPlatform.chatGPT.homeURL)
 precondition(ChatPlatform.gemini.initialURL(reachedChatHome: false) == first)
 print("PASS: Gemini entry, Google login, account return, separate provider routes, window IDs and platform restore")
+
+for device in [ChatDevice.phone, .tablet] {
+    let agent = GPTUserAgentPolicy(device: device)
+    let marker = device == .phone ? "Mobile" : "Tablet"
+    for provider in ChatPlatform.allCases {
+        let home = agent.configuration(for: provider.homeURL, geckoVersion: "162.0.2")
+        precondition(home.userAgentOverride?.contains("Android 15; \(marker); rv:162.0") == true)
+        let google = agent.configuration(for: ChatPlatform.gemini.loginURL, geckoVersion: "162.0.2")
+        precondition(google.mode == .googleAuthentication)
+        precondition(google.userAgentOverride?.contains("Mobile Safari/") == true)
+        let restored = agent.configuration(for: provider.homeURL, geckoVersion: "162.0.2")
+        precondition(restored == home && restored.mode == .standard)
+    }
+}
+print("PASS: ChatGPT and Gemini keep the device profile across Google authentication")
+MainActor.assumeIsolated { testChatLayout() }

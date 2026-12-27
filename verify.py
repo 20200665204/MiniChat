@@ -29,6 +29,7 @@ def verify():
     row=feed['apps'][0]['trollstore'][0]
     file=OUT/'MiniChat.tipa'
     require(file.stat().st_size==row['size'] and sha(file)==row['sha256'],'Archive mismatch')
+    require(sha(OUT/'MiniChat.ipa')==row['sha256'],'IPA and TIPA differ')
     require(row['downloadURL']==f"https://github.com/{REPO}/releases/download/v{row['version']}/MiniChat.tipa",'URL mismatch')
     with zipfile.ZipFile(file) as z, zipfile.ZipFile('Reynard-TrollStore.tipa') as src:
         require(z.testzip() is None,'ZIP CRC failed')
@@ -39,6 +40,12 @@ def verify():
             require(info['CFBundleIdentifier']==BUNDLE+('.Helper' if sub else ''),'Bad identifier')
             require(info['CFBundleShortVersionString']==row['version'],'Bad version')
             require(set(info['UIDeviceFamily'])=={1,2},'Both device types required')
+            require(tuple(map(int,info['MinimumOSVersion'].split('.'))) <= (15,6,1),'Requires newer iOS')
+            if not sub:
+                for family in ('iphone','ipad'):
+                    modes=set(info.get('UISupportedInterfaceOrientations~'+family,info.get('UISupportedInterfaceOrientations',[])))
+                    require({'UIInterfaceOrientation'+x for x in ('Portrait','LandscapeLeft','LandscapeRight')} <= modes,
+                            'Missing orientation for '+family)
         pages=0
         for name in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib']:
             require(z.getinfo(APP+name).external_attr>>16 & 0o111,'Not executable')
@@ -68,6 +75,8 @@ def verify():
         scenes=manifest['UISceneConfigurations']['UIWindowSceneSessionRoleApplication']
         require(len(scenes)==1 and scenes[0]['UISceneDelegateClassName']=='MiniChatSceneDelegate','Wrong entry point')
         data=z.read(APP+'Frameworks/MiniChat.dylib')
+        require(b'keyboardLayoutGuide' in data and b'notifyScreenOrientationChanged' in data,
+                'Missing keyboard or rotation support')
         for key in [b'MiniChatSceneDelegate',b'https://gemini.google.com/app',b'MiniChat.lastPlatform',b'PlatformHost',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
             require(key in data,'Missing UI feature '+str(key))
         require(b'newTabKeyCommand:' not in data and b'Reynard.BrowserChrome' not in data,'Old UI')

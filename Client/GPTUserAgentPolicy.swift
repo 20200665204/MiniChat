@@ -25,6 +25,8 @@ struct GPTUserAgentConfiguration: Equatable {
 }
 
 struct GPTUserAgentPolicy {
+    let device: ChatDevice
+
     func configuration(for url: URL?, geckoVersion: String) -> GPTUserAgentConfiguration {
         let geckoMajorVersion = geckoVersion
             .split(whereSeparator: { !$0.isNumber })
@@ -32,14 +34,12 @@ struct GPTUserAgentPolicy {
             .map(String.init) ?? "0"
 
         guard isGoogleAuthenticationURL(url) else {
-            // Reynard identifies as Firefox for Android from the very first
-            // request. Besides making the unusual iOS + Gecko combination
-            // understandable to websites, this ensures a Google navigation
-            // never starts with Gecko's native embedded-app identity while
-            // the per-site override is still being applied.
+            // Keep Gecko's responsive viewport on both devices. Desktop mode
+            // would ignore the site's device-width viewport and shrink the page.
+            let formFactor = device == .tablet ? "Tablet" : "Mobile"
             return GPTUserAgentConfiguration(
                 mode: .standard,
-                userAgentOverride: "Mozilla/5.0 (Android 15; Mobile; rv:\(geckoMajorVersion).0) "
+                userAgentOverride: "Mozilla/5.0 (Android 15; \(formFactor); rv:\(geckoMajorVersion).0) "
                     + "Gecko/\(geckoMajorVersion).0 Firefox/\(geckoMajorVersion).0",
                 platformOverride: "Linux armv81",
                 appVersionOverride: "5.0 (Android 15)",

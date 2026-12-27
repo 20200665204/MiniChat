@@ -18,7 +18,8 @@ OUT=Path('dist')
 APP='Payload/Reynard.app/'
 HELP='PlugIns/Reynard Helper.appex/'
 GECKO='Frameworks/GeckoView.framework/Frameworks/application.ini'
-SHELL='1.2.0'
+SHELL='1.3.0'
+BUILD_REVISION=4
 LIB='@executable_path/Frameworks/MiniChat.dylib'
 LLVM=Path(os.environ.get('LLVM_PATH',r'C:\Program Files\LLVM\bin'))
 INITIAL=('0.26.1','e0cc40bb53c9a7a5ccafa077f2df5a0f7fc8a0717134eab2ad507bcd7845f5ac')
@@ -48,7 +49,10 @@ def prepare_ui(tag):
     ui=CACHE/'MiniChat.dylib'
     require((CACHE/'engine-tag').read_text().strip()==tag,'UI was built for another release')
     require(ui.is_file(),'Run compile.sh on macOS first')
-    require(b'MiniChatSceneDelegate' in ui.read_bytes(), 'No MiniChat scene')
+    data=ui.read_bytes()
+    require(b'MiniChatSceneDelegate' in data, 'No MiniChat scene')
+    require(b'keyboardLayoutGuide' in data and b'notifyScreenOrientationChanged' in data,
+            'Recompile the device-aware client before packaging')
     temp=CACHE/'MiniChat-signed.dylib'
     shutil.copyfile(ui,temp)
     run(LDID,'-S','-I'+BUNDLE+'.ui',temp)
@@ -105,7 +109,7 @@ def pack(tag,digest):
     source=Path('Reynard-TrollStore.tipa')
     require(sha(source)==digest,'Reynard checksum failed')
     ui=prepare_ui(tag)
-    version=tag.rsplit('.',1)[0]+'.'+str(int(tag.split('.')[-1])*100+3)
+    version=tag.rsplit('.',1)[0]+'.'+str(int(tag.split('.')[-1])*100+BUILD_REVISION)
     appFile=OUT/'MiniChat.tipa'
     with zipfile.ZipFile(source) as z:
         pl=plistlib.loads(z.read(APP+'Info.plist'))
@@ -148,14 +152,15 @@ def pack(tag,digest):
     row=dict(version=version,date=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              minOSVersion='15.0',size=appFile.stat().st_size,sha256=sha(appFile),upstreamSHA256=digest,
              downloadURL=f'https://github.com/{REPO}/releases/download/v{version}/MiniChat.tipa',
-             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 支持 ChatGPT 和 Gemini 分开登录、底部切换与上次平台恢复。请覆盖安装保留原有数据。')
+             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. iPad 使用平板宽度，iPhone 横屏保持紧凑。优化旋转、键盘避让和平台切换。请用 TrollStore 覆盖安装，保留登录数据。')
     feed=dict(apps=[dict(name='MiniChat',bundleIdentifier=BUNDLE,trollstore=[row],versions=[],jailbroken=[])])
     (OUT/'updatefeed.json').write_text(json.dumps(feed,indent=2,ensure_ascii=False),encoding='utf-8')
     for key in ['base-commit','firefox-commit']:
         value=(CACHE/key).read_text().strip()
         require(re.fullmatch('[0-9a-f]{40}',value),'Invalid source revision')
         (OUT/key).write_text(value,encoding='ascii')
-    (OUT/'SHA256SUMS.txt').write_text(row['sha256']+'  MiniChat.tipa\n',encoding='ascii')
+    shutil.copyfile(appFile,OUT/'MiniChat.ipa')
+    (OUT/'SHA256SUMS.txt').write_text(''.join(row['sha256']+'  '+name+'\n' for name in ('MiniChat.tipa','MiniChat.ipa')),encoding='ascii',newline='\n')
     print(json.dumps(row))
 if __name__=='__main__':
     pack(*(fetch() if '--latest' in sys.argv else INITIAL))

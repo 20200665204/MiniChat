@@ -17,11 +17,7 @@ private func makeWebsiteModeSetting(
     )
 }
 
-private func makeInitialSession(_ platform: ChatPlatform) -> GeckoSession {
-    let configuration = GPTUserAgentPolicy().configuration(
-        for: platform.homeURL,
-        geckoVersion: GeckoRuntime.version
-    )
+private func makeInitialSession(_ configuration: GPTUserAgentConfiguration) -> GeckoSession {
     return GeckoSession(
         settings: GeckoSessionSettings(
             websiteMode: makeWebsiteModeSetting(for: configuration),
@@ -39,25 +35,28 @@ final class GPTBrowserViewController: UIViewController {
     let platform: ChatPlatform
     var switchPlatform: ((ChatPlatform) -> Void)?
     private let policy: GPTNavigationPolicy
-    private let userAgentPolicy = GPTUserAgentPolicy()
+    private let userAgentPolicy: GPTUserAgentPolicy
+    private var wideToolbar: Bool?
+    private var active = false
+    private var didStart = false
+    private var lastOrientation: UIInterfaceOrientation = .unknown
     private let selectionController = GPTSelectionController()
     private let session: GeckoSession
     private let downloadStore = GPTDownloadStore.shared
-    private var geckoTopConstraint: NSLayoutConstraint?
-    private var geckoBottomConstraint: NSLayoutConstraint?
-    private var focusedInputOffset: CGFloat = 0
     private var filePicker: GPTFilePicker?
     private var authenticationFlowActive = false
-    private lazy var activeUserAgentConfiguration = GPTUserAgentPolicy().configuration(
-        for: platform.homeURL,
-        geckoVersion: GeckoRuntime.version
-    )
+    private var activeUserAgentConfiguration: GPTUserAgentConfiguration
     private var currentURL: URL
     init(platform: ChatPlatform) {
         self.platform = platform
         policy = GPTNavigationPolicy(platform)
-        session = makeInitialSession(platform)
-        currentURL = platform.homeURL
+        let agent = GPTUserAgentPolicy(device: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
+        let url = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome"))
+        let initial = agent.configuration(for: url, geckoVersion: GeckoRuntime.version)
+        userAgentPolicy = agent
+        activeUserAgentConfiguration = initial
+        session = makeInitialSession(initial)
+        currentURL = url
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("Programmatic only") }
@@ -81,9 +80,8 @@ final class GPTBrowserViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         configureLayout()
-        configureToolbar()
-        configureSession()
-        observeKeyboard()
+        backItem.isEnabled = false
+        configureToolbar(wide: userAgentPolicy.device.usesWideToolbar(availableWidth: view.bounds.width))
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(downloadsDidChange),
@@ -102,113 +100,68 @@ final class GPTBrowserViewController: UIViewController {
         geckoView.translatesAutoresizingMaskIntoConstraints = false
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         progressView.translatesAutoresizingMaskIntoConstraints = false
+        toolbar.setContentHuggingPriority(.required, for: .vertical)
         view.addSubview(geckoView)
         view.addSubview(toolbar)
         view.addSubview(progressView)
 
-        let geckoTopConstraint = geckoView.topAnchor.constraint(
-            equalTo: view.safeAreaLayoutGuide.topAnchor
-        )
-        let geckoBottomConstraint = geckoView.bottomAnchor.constraint(equalTo: toolbar.topAnchor)
-        self.geckoTopConstraint = geckoTopConstraint
-        self.geckoBottomConstraint = geckoBottomConstraint
-
+        let safe = view.safeAreaLayoutGuide
+        geckoView.clipsToBounds = true
+        view.keyboardLayoutGuide.followsUndockedKeyboard = false
+        userAgentPolicy.device.constrain(geckoView, inside: safe, toolbar: toolbar,
+                                         keyboard: view.keyboardLayoutGuide)
         NSLayoutConstraint.activate([
-            geckoTopConstraint,
-            geckoView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            geckoView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            geckoBottomConstraint,
-            progressView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            progressView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            progressView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            progressView.topAnchor.constraint(equalTo: geckoView.topAnchor),
+            progressView.leadingAnchor.constraint(equalTo: geckoView.leadingAnchor),
+            progressView.trailingAnchor.constraint(equalTo: geckoView.trailingAnchor),
             toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             toolbar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
         ])
     }
 
-    private func observeKeyboard() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(keyboardWillShow(_:)),
-            name: UIResponder.keyboardWillShowNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(keyboardWillHide(_:)),
-            name: UIResponder.keyboardWillHideNotification,
-            object: nil
-        )
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = view.safeAreaLayoutGuide.layoutFrame.width
+        let wide = userAgentPolicy.device.usesWideToolbar(availableWidth: width)
+        if wide != wideToolbar { configureToolbar(wide: wide) }
+        syncViewport()
     }
 
-    @objc private func keyboardWillShow(_ notification: Notification) {
-        guard view.window != nil, !view.isHidden,
-              focusedInputOffset == 0,
-              let frameValue = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else {
-            return
-        }
-
-        let keyboardFrame = view.convert(frameValue.cgRectValue, from: nil)
-        let isDockedAtBottom = keyboardFrame.maxY >= view.bounds.maxY - 1
-            && keyboardFrame.width >= view.bounds.width * 0.8
-        guard isDockedAtBottom, !session.isInHardwareKeyboardMode() else {
-            resetFocusedInputRelocation(using: notification)
-            return
-        }
-
-        relocateFocusedInput(above: keyboardFrame, using: notification)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        syncViewport()
     }
 
-    @objc private func keyboardWillHide(_ notification: Notification) {
-        resetFocusedInputRelocation(using: notification)
-    }
-
-    private func relocateFocusedInput(above keyboardFrame: CGRect, using notification: Notification) {
-        view.layoutIfNeeded()
-        let unshiftedFrame = geckoView.frame.offsetBy(dx: 0, dy: focusedInputOffset)
-        let newOffset = max(0, unshiftedFrame.maxY - keyboardFrame.minY)
-        guard abs(newOffset - focusedInputOffset) > 1 else { return }
-
-        focusedInputOffset = newOffset
-        updateFocusedInputConstraints()
-        animateKeyboardLayout(keyboardAnimation(from: notification))
-    }
-
-    private func resetFocusedInputRelocation(using notification: Notification) {
-        guard focusedInputOffset != 0 else { return }
-        focusedInputOffset = 0
-        updateFocusedInputConstraints()
-        animateKeyboardLayout(keyboardAnimation(from: notification))
-    }
-
-    private func updateFocusedInputConstraints() {
-        // Change both constants by the same amount. This translates Gecko's
-        // surface without changing its size, keeping IME and touch coordinates stable.
-        geckoTopConstraint?.constant = -focusedInputOffset
-        geckoBottomConstraint?.constant = -focusedInputOffset
-    }
-
-    private func keyboardAnimation(from notification: Notification) -> (TimeInterval, UIView.AnimationOptions) {
-        let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
-            as? TimeInterval ?? 0.25
-        let rawCurve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey]
-            as? UInt ?? 7
-        return (duration, UIView.AnimationOptions(rawValue: rawCurve << 16))
-    }
-
-    private func animateKeyboardLayout(_ animation: (TimeInterval, UIView.AnimationOptions)) {
-        UIView.animate(
-            withDuration: animation.0,
-            delay: 0,
-            options: [animation.1, .beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.view.layoutIfNeeded()
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.syncViewport()
         }
     }
 
-    private func configureToolbar() {
-        backItem.isEnabled = false
+    // The host keeps both pages alive. Only the visible one may start or
+    // notify Gecko, and only after UIKit has assigned the real viewport.
+    private func syncViewport() {
+        guard active, !view.isHidden, view.window != nil,
+              geckoView.bounds.width > 0, geckoView.bounds.height > 0 else { return }
+        if !didStart {
+            didStart = true
+            configureSession()
+        }
+        syncOrientation()
+    }
+
+    private func syncOrientation() {
+        guard session.isOpen(),
+              let orientation = view.window?.windowScene?.interfaceOrientation,
+              orientation != .unknown, orientation != lastOrientation else { return }
+        lastOrientation = orientation
+        session.notifyScreenOrientationChanged(to: orientation)
+    }
+
+    private func configureToolbar(wide: Bool) {
+        wideToolbar = wide
         let flexible = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
         let settings = UIBarButtonItem(
             image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(showSettings)
@@ -218,10 +171,10 @@ final class GPTBrowserViewController: UIViewController {
         selector.selectedSegmentIndex = ChatPlatform.allCases.firstIndex(of: platform) ?? 0
         selector.accessibilityLabel = "切换对话平台"
         selector.addTarget(self, action: #selector(changePlatform(_:)), for: .valueChanged)
-        selector.widthAnchor.constraint(equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? 206 : 158).isActive = true
+        selector.widthAnchor.constraint(equalToConstant: wide ? 206 : 158).isActive = true
         let switcher = UIBarButtonItem(customView: selector)
         let reload = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reloadPage))
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if wide {
             toolbar.items = [backItem, reload, flexible, switcher, flexible, downloadsItem, settings]
         } else {
             toolbar.items = [backItem, flexible, switcher, flexible, settings]
@@ -242,17 +195,18 @@ final class GPTBrowserViewController: UIViewController {
         session.permissionDelegate = self
         session.promptDelegate = self
         session.selectionActionDelegate = selectionController
+        let initialURL = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome"))
+        currentURL = initialURL
+        updateUserAgent(for: initialURL)
         session.open(windowId: platform.windowID())
         guard session.isOpen() else { showRecovery(); return }
         geckoView.session = session
         session.setActive(true)
         session.setFocused(true)
-        let initialURL = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome")).absoluteString
+        lastOrientation = .unknown
+        syncOrientation()
         startWatchdog()
-        if let url = URL(string: initialURL) {
-            currentURL = url
-        }
-        session.load(initialURL)
+        session.load(initialURL.absoluteString)
     }
 
     @objc private func goBack() {
@@ -299,20 +253,26 @@ final class GPTBrowserViewController: UIViewController {
         view.addSubview(b)
         NSLayoutConstraint.activate([
             b.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            b.bottomAnchor.constraint(equalTo: toolbar.topAnchor, constant: -12)
+            b.bottomAnchor.constraint(equalTo: geckoView.bottomAnchor, constant: -12)
         ])
         return b
     }()
 
     func activate(_ active: Bool) {
+        self.active = active
         if !active {
             viewIfLoaded?.endEditing(true)
-            focusedInputOffset = 0
-            updateFocusedInputConstraints()
+            lastOrientation = .unknown
         }
-        guard session.isOpen() else { return }
-        session.setActive(active)
-        session.setFocused(active)
+        if session.isOpen() {
+            session.setActive(active)
+            session.setFocused(active)
+        }
+        if active {
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            syncViewport()
+        }
     }
 
     private func startWatchdog() {
