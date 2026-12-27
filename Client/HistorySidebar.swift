@@ -26,6 +26,7 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
     let search = UISearchBar()
     private let table = UITableView(frame: .zero, style: .plain)
     private let empty = UILabel()
+    private var status = "正在同步网站历史…"
     private var items: [ChatLink] = []
     private var current: URL?
     private var groups: [(name: String, rows: [ChatLink])] = []
@@ -118,7 +119,14 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
         filter()
     }
 
+    func showStatus(_ message: String) {
+        guard items.isEmpty, status != message else { return }
+        status = message
+        filter()
+    }
+
     func reset() {
+        status = "正在同步网站历史…"
         search.text = nil
         items = []
         current = nil
@@ -135,7 +143,7 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
                 groups.append((link.section, [link]))
             }
         }
-        empty.text = query.isEmpty ? "暂未读到对话\n下拉刷新或查看网站历史" : "没有匹配的对话"
+        empty.text = query.isEmpty ? status : "没有匹配的对话"
         table.backgroundView = groups.isEmpty ? empty : nil
         table.reloadData()
     }

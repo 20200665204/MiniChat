@@ -12,14 +12,14 @@ function installMiniChatPanel(host, browser, dispatchers) {
       const read = async () => {
         const top = browser.browsingContext.currentWindowGlobal;
         const actor = top?.getActor("GeckoViewContent");
-        if (!actor) return [];
-        const rows = await actor.sendQuery(event, {
-          provider, enabled: data?.enabled === true,
+        if (!actor) return null;
+        const result = await actor.sendQuery(event, {
+          provider, path: data?.path, enabled: data?.enabled === true,
           list: data?.list === true, history: data?.history === true
         });
-        return top === browser.browsingContext.currentWindowGlobal && Array.isArray(rows) ? rows : [];
+        return top === browser.browsingContext.currentWindowGlobal && Array.isArray(result?.rows) ? result : null;
       };
-      read().then(rows => callback.onSuccess(JSON.stringify(rows)), () => callback.onSuccess("[]"));
+      read().then(result => callback.onSuccess(JSON.stringify(result)), () => callback.onSuccess("null"));
     }
   };
   channel.registerListener(listener, [event]);

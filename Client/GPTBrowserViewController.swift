@@ -27,6 +27,16 @@ private func makeInitialSession(_ configuration: GPTUserAgentConfiguration) -> G
     )
 }
 
+private final class SurfaceCallback: NSObject, EventCallback {
+    private let completion: (String?) -> Void
+    init(_ completion: @escaping (String?) -> Void) { self.completion = completion }
+    func sendSuccess(_ response: Any?) {
+        let text = response as? String
+        DispatchQueue.main.async { [completion] in completion(text) }
+    }
+    func sendError(_ response: Any?) { sendSuccess(nil) }
+}
+
 @MainActor
 final class GPTBrowserViewController: UIViewController {
     private let geckoView = GeckoView()
@@ -35,6 +45,9 @@ final class GPTBrowserViewController: UIViewController {
     private var revision = 0
     private var refreshJob: DispatchWorkItem?
     private var original = false
+    private var automaticHistory = false
+    private var userRequested = false
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private var isChat: Bool { platform.chatPath(currentURL) != nil }
     private let progressView = UIProgressView(progressViewStyle: .bar)
     let platform: ChatPlatform
@@ -55,7 +68,7 @@ final class GPTBrowserViewController: UIViewController {
         self.platform = platform
         policy = GPTNavigationPolicy(platform)
         let agent = GPTUserAgentPolicy(device: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
-        let url = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome"))
+        let url = platform.initialURL()
         let initial = agent.configuration(for: url, geckoVersion: GeckoRuntime.version)
         shell = ChatShell(platform: platform, device: agent.device)
         userAgentPolicy = agent
@@ -76,7 +89,7 @@ final class GPTBrowserViewController: UIViewController {
         shell.history.settings = { [weak self] in self?.showSettings() }
         shell.history.newChat = { [weak self] in self?.newChat() }
         shell.history.website = { [weak self] in self?.setOriginal(true, history: true) }
-        shell.history.refresh = { [weak self] in self?.requestPage() }
+        shell.history.refresh = { [weak self] in self?.scheduleRefresh(immediate: true, requested: true) }
         shell.history.select = { [weak self] in self?.openChat($0) }
         shell.setChat(isChat)
         NotificationCenter.default.addObserver(
@@ -101,8 +114,15 @@ final class GPTBrowserViewController: UIViewController {
         view.addSubview(progressView)
         geckoView.clipsToBounds = true
         view.keyboardLayoutGuide.followsUndockedKeyboard = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.hidesWhenStopped = true
+        spinner.isUserInteractionEnabled = false
+        spinner.accessibilityLabel = "正在打开 " + platform.title
+        view.addSubview(spinner)
         shell.install(in: view, page: geckoView)
         NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: geckoView.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: geckoView.centerYAnchor),
             progressView.topAnchor.constraint(equalTo: geckoView.topAnchor),
             progressView.leadingAnchor.constraint(equalTo: geckoView.leadingAnchor),
             progressView.trailingAnchor.constraint(equalTo: geckoView.trailingAnchor)
@@ -170,51 +190,108 @@ final class GPTBrowserViewController: UIViewController {
         }
     }
 
-    private func setOriginal(_ value: Bool, history: Bool = false) {
+    private func setOriginal(_ value: Bool, history: Bool = false, automatic: Bool = false) {
+        cancelRefresh()
         original = value
+        automaticHistory = automatic
         shell.closeDrawer()
         shell.setChat(!original && isChat)
-        requestPage(history: history)
+        if value {
+            requestPage(openingWebsite: history, requested: history)
+        } else {
+            scheduleRefresh(immediate: true)
+        }
     }
 
-    private func scheduleRefresh() {
+    private func cancelRefresh() {
+        revision += 1
         refreshJob?.cancel()
-        guard active, isChat, !original else { return }
-        let task = DispatchWorkItem { [weak self] in self?.requestPage() }
-        refreshJob = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: task)
+        refreshJob = nil
+        userRequested = false
     }
 
-    // Query only the selected top-level browsing context. Never send page
-    // content to a service or store conversation names on disk.
-    private func requestPage(history: Bool = false) {
+    private func scheduleRefresh(immediate: Bool = false, requested: Bool = false) {
+        guard active, isChat, !original, session.isOpen() else { return }
+        let explicit = requested || shell.drawerVisible || (userRequested && shell.showsHistory)
+        cancelRefresh()
+        userRequested = explicit
+        if shell.showsHistory { shell.history.showStatus("正在同步网站历史…") }
+        queueRefresh(after: immediate ? 0 : 0.18, attempt: 0, openingWebsite: false, requested: explicit)
+    }
+
+    private func queueRefresh(after delay: TimeInterval, attempt: Int, openingWebsite: Bool, requested: Bool) {
+        let token = revision
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, self.active, self.revision == token else { return }
+            self.requestPage(attempt: attempt, openingWebsite: openingWebsite, requested: requested)
+        }
+        refreshJob = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: job)
+    }
+
+    private func requestPage(attempt: Int = 0, openingWebsite: Bool = false, requested: Bool = false) {
         guard active, session.isOpen(), !windowID.isEmpty else { return }
         revision += 1
         let token = revision
         let url = currentURL
         let enabled = !original && isChat
         let list = enabled && shell.showsHistory
+        let drawer = shell.drawerVisible
         let dispatcher = GeckoEventDispatcherWrapper.lookup(byName: "chat-" + windowID)
-        let message: [String: Any?] = ["enabled": enabled, "list": list, "history": history]
-        Task { [weak self] in
-            let response = try? await dispatcher.query(type: "MiniChat:Surface", message: message)
-            guard let self, self.active, token == self.revision, self.currentURL == url,
-                  list, let result = response as? String, let bytes = result.data(using: .utf8),
-                  let rows = try? JSONDecoder().decode([[String:String]].self, from: bytes)
-            else { return }
-            let links = self.platform.links(rows, on: url)
-            self.shell.history.update(links, current: self.platform.threadURL(url, on: url))
+        let message: [String: Any?] = ["enabled": enabled, "list": list, "history": openingWebsite,
+                                       "path": platform.chatPath(url) ?? ""]
+        // Dispatch on UIKit's main thread. The Gecko bridge can discard the
+        // callback on a window change, so a missing reply must also time out.
+        let finish: (String?) -> Void = { [weak self] raw in
+            guard let self, self.active, token == self.revision, self.currentURL == url else { return }
+            self.revision += 1
+            self.refreshJob?.cancel()
+            self.refreshJob = nil
+            let reply = raw.flatMap { try? JSONDecoder().decode(SurfaceReply.self, from: Data($0.utf8)) }
+            let state = reply?.state ?? .waiting
+            if !enabled && !openingWebsite { return }
+            if state == .ready { self.platform.rememberHome(url) }
+            if state == .signin { self.shell.history.reset() }
+            if list && (!self.shell.showsHistory || (drawer && !self.shell.drawerVisible)) { return }
+            let links = self.platform.links(reply?.rows ?? [], on: url)
+            if list && !links.isEmpty {
+                self.shell.history.update(links, current: self.platform.threadURL(url, on: url))
+            }
+            let step = SurfaceStep.next(state, attempt: attempt, list: list, hasLinks: !links.isEmpty,
+                                        openingWebsite: openingWebsite, requested: requested)
+            switch step {
+            case .retry(let delay):
+                self.queueRefresh(after: delay, attempt: attempt + 1, openingWebsite: openingWebsite, requested: requested)
+            case .showWebsite:
+                // An initially pinned iPad column must not take over an active editor.
+                if !requested && self.view.keyboardLayoutGuide.layoutFrame.height > self.view.safeAreaInsets.bottom + 10 {
+                    self.shell.history.showStatus("轻点下方「查看网站历史」")
+                    break
+                }
+                self.setOriginal(true, history: state != .signin, automatic: true)
+            case .unavailable:
+                self.shell.history.showStatus("请在网站确认登录状态\n下拉可重新同步")
+            case .done:
+                if enabled && state == .signin { self.platform.rememberHome(nil) }
+            }
+            if case .retry = step { return }
+            self.userRequested = false
         }
+        let timeout = DispatchWorkItem { finish(nil) }
+        refreshJob = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: timeout)
+        dispatcher.dispatch(type: "MiniChat:Surface", message: message, callback: SurfaceCallback(finish))
     }
 
     private func configureSession() {
+        cancelRefresh()
         session.navigationDelegate = self
         session.progressDelegate = self
         session.contentDelegate = self
         session.permissionDelegate = self
         session.promptDelegate = self
         session.selectionActionDelegate = selectionController
-        let initialURL = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome"))
+        let initialURL = platform.initialURL()
         currentURL = initialURL
         updateUserAgent(for: initialURL)
         windowID = platform.windowID()
@@ -273,10 +350,13 @@ final class GPTBrowserViewController: UIViewController {
     }()
 
     func activate(_ active: Bool) {
+        guard self.active != active else {
+            if active { syncViewport() }
+            return
+        }
         self.active = active
         if !active {
-            revision += 1
-            refreshJob?.cancel()
+            cancelRefresh()
             shell.closeDrawer()
             shell.history.reset()
             viewIfLoaded?.endEditing(true)
@@ -290,7 +370,7 @@ final class GPTBrowserViewController: UIViewController {
             view.setNeedsLayout()
             view.layoutIfNeeded()
             syncViewport()
-            if isChat { requestPage(); scheduleRefresh() }
+            if isChat && !waitingForPaint { scheduleRefresh() }
         }
     }
 
@@ -298,6 +378,7 @@ final class GPTBrowserViewController: UIViewController {
         watch?.cancel()
         retry.isHidden = true
         waitingForPaint = true
+        spinner.startAnimating()
         let w = DispatchWorkItem { [weak self] in
             guard self?.waitingForPaint == true else { return }
             self?.showRecovery()
@@ -307,6 +388,7 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func showRecovery() {
+        spinner.stopAnimating()
         retry.isHidden = false
         progressView.isHidden = true
     }
@@ -435,14 +517,19 @@ extension GPTBrowserViewController: NavigationDelegate {
         guard let url = url.flatMap(URL.init(string:)) else { return }
         let previous = currentURL
         currentURL = url
+        cancelRefresh()
+        if automaticHistory && previous != url && isChat {
+            original = false
+            automaticHistory = false
+        }
         if !isChat || platform.startPage(from: previous) != platform.startPage(from: url) {
             shell.history.reset()
         }
         shell.setChat(isChat && !original)
-        requestPage()
-        scheduleRefresh()
-        if platform == .chatGPT, url.host == "chatgpt.com", url.path.isEmpty || url.path == "/" || url.path.hasPrefix("/c/") {
-            UserDefaults.standard.set(true, forKey: "MiniChat.didReachHome")
+        if !isChat || original {
+            requestPage()
+        } else {
+            scheduleRefresh()
         }
         updateUserAgent(for: url)
         if policy.completesAuthenticationFlow(url) {
@@ -507,8 +594,7 @@ extension GPTBrowserViewController: NavigationDelegate {
 
 extension GPTBrowserViewController: ProgressDelegate {
     func onPageStart(session: GeckoSession, url: String) {
-        revision += 1
-        refreshJob?.cancel()
+        cancelRefresh()
         shell.history.reset()
         if waitingForPaint { startWatchdog() }
         progressView.isHidden = false
@@ -520,7 +606,7 @@ extension GPTBrowserViewController: ProgressDelegate {
     }
 
     func onPageStop(session: GeckoSession, success: Bool) {
-        if success { requestPage(); scheduleRefresh() }
+        if success { scheduleRefresh() }
         if !success && waitingForPaint { showRecovery() }
         progressView.setProgress(1, animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -605,14 +691,14 @@ extension GPTBrowserViewController: ContentDelegate {
 
     func onCrash(session: GeckoSession) {
         shell.history.reset()
-        revision += 1
+        cancelRefresh()
         session.close()
         showRecovery()
     }
     func onKill(session: GeckoSession) { onCrash(session: session) }
     func onFirstContentfulPaint(session: GeckoSession) {
-        requestPage()
         scheduleRefresh()
+        spinner.stopAnimating()
         waitingForPaint = false
         watch?.cancel()
         retry.isHidden = true

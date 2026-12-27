@@ -28,7 +28,9 @@ final class MiniUpdates {
     static func openReleases() { UIApplication.shared.open(URL(string: root)!) }
     static func check(from host: UIViewController) {
         Task { [weak host] in
-            guard let (data, _) = try? await URLSession.shared.data(from: URL(string: root + "/download/updatefeed.json")!),
+            // Give the selected site the first network requests on cold launch.
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard host != nil, let (data, _) = try? await URLSession.shared.data(from: URL(string: root + "/download/updatefeed.json")!),
                   let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let apps = doc["apps"] as? [[String: Any]],
                   let app = apps.first, app["bundleIdentifier"] as? String == Bundle.main.bundleIdentifier,

@@ -48,3 +48,51 @@ extension ChatPlatform {
         }
     }
 }
+
+extension ChatPlatform {
+    // The website, not a previous-launch flag, determines whether sign-in is
+    // necessary. Never persist a login URL, conversation ID or query string.
+    private static let profileKey = "MiniChat.geminiProfileHome"
+    func initialURL(in defaults: UserDefaults = .standard) -> URL {
+        guard self == .gemini, let path = defaults.string(forKey: Self.profileKey),
+              path.range(of: #"^/u/[0-9]{1,5}/app$"#, options: .regularExpression) != nil,
+              let url = URL(string: path, relativeTo: homeURL)?.absoluteURL,
+              chatPath(url) != nil else { return homeURL }
+        return url
+    }
+
+    func rememberHome(_ page: URL?, in defaults: UserDefaults = .standard) {
+        guard self == .gemini else { return }
+        let base = page.map { startPage(from: $0) } ?? homeURL
+        if base == homeURL {
+            defaults.removeObject(forKey: Self.profileKey)
+        } else if defaults.string(forKey: Self.profileKey) != base.path {
+            defaults.set(base.path, forKey: Self.profileKey)
+        }
+    }
+}
+
+struct SurfaceReply: Decodable {
+    enum State: String, Decodable { case ready, waiting, signin, site }
+    let state: State
+    let rows: [[String: String]]
+}
+
+// One bounded sequence per page or explicit history request. Merely getting
+// an empty response during hydration is not proof of logout or empty history.
+enum SurfaceStep: Equatable {
+    case done, retry(TimeInterval), showWebsite, unavailable
+    static func next(_ state: SurfaceReply.State, attempt: Int, list: Bool,
+                     hasLinks: Bool, openingWebsite: Bool, requested: Bool) -> SurfaceStep {
+        if openingWebsite {
+            if state == .site || state == .signin || attempt >= 2 { return .done }
+            return .retry(0.7)
+        }
+        if state == .ready && (!list || hasLinks) { return .done }
+        let delays = [0.35, 0.75, 1.4, 2.5, 4.0]
+        let limit = requested && state == .ready ? 3 : delays.count
+        if attempt < limit { return .retry(delays[attempt]) }
+        if !list { return .done }
+        return state == .signin && !requested ? .unavailable : .showWebsite
+    }
+}

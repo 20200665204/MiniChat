@@ -39,10 +39,6 @@ enum ChatPlatform: String, CaseIterable {
         }
     }
 
-    func initialURL(reachedChatHome: Bool) -> URL {
-        self == .chatGPT && !reachedChatHome ? loginURL : homeURL
-    }
-
     func windowID() -> String {
         let prefix = self == .chatGPT ? "MiniChatGPT-" : "MiniChatGemini-"
         return prefix + UUID().uuidString.replacingOccurrences(of: "-", with: "")

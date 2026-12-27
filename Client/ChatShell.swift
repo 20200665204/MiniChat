@@ -25,6 +25,7 @@ final class ChatShell: NSObject {
     var onSwitch: ((ChatPlatform) -> Void)?
     var onBack: (() -> Void)?
     var canGoBack = false { didSet { updateButtons() } }
+    var drawerVisible: Bool { drawerOpen }
     var showsHistory: Bool { pinned || drawerOpen }
 
     init(platform: ChatPlatform, device: ChatDevice) {

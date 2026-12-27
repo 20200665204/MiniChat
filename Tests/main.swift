@@ -46,10 +46,24 @@ for platform in [ChatPlatform.gemini, .chatGPT, .gemini] {
     precondition(platform.windowID().hasPrefix(prefix))
     precondition(platform.windowID() != platform.windowID())
 }
+for flag in [false, true] {
+    defaults.set(flag, forKey: "MiniChat.didReachHome")
+    precondition(ChatPlatform.chatGPT.initialURL(in: defaults) == ChatPlatform.chatGPT.homeURL)
+}
+let provider = ChatPlatform.gemini
+precondition(provider.initialURL(in: defaults) == first)
+provider.rememberHome(URL(string: "https://gemini.google.com/u/2/app/thread?token=private"), in: defaults)
+precondition(provider.initialURL(in: defaults).absoluteString == "https://gemini.google.com/u/2/app")
+precondition(defaults.string(forKey: "MiniChat.geminiProfileHome") == "/u/2/app")
+precondition(ChatPlatform.chatGPT.initialURL(in: defaults) == ChatPlatform.chatGPT.homeURL)
+for invalid in ["/u/1/app/secret", "//invalid.com/u/2/app", "/u/1/app?key=1", "/auth/login"] {
+    defaults.set(invalid, forKey: "MiniChat.geminiProfileHome")
+    precondition(provider.initialURL(in: defaults) == first)
+}
+provider.rememberHome(nil, in: defaults)
+precondition(defaults.string(forKey: "MiniChat.geminiProfileHome") == nil)
 defaults.removePersistentDomain(forName: suite)
-precondition(ChatPlatform.chatGPT.initialURL(reachedChatHome: false) == ChatPlatform.chatGPT.loginURL)
-precondition(ChatPlatform.chatGPT.initialURL(reachedChatHome: true) == ChatPlatform.chatGPT.homeURL)
-precondition(ChatPlatform.gemini.initialURL(reachedChatHome: false) == first)
+print("PASS: cold launch uses provider home, never a forced login, profile slot only")
 print("PASS: Gemini entry, Google login, account return, separate provider routes, window IDs and platform restore")
 
 for device in [ChatDevice.phone, .tablet] {
@@ -91,3 +105,23 @@ let chats = ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.homeURL)
 precondition(chats.map(\.title) == ["白茶","绿茶"] && chats[0].url.fragment == nil)
 precondition(ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.loginURL).isEmpty)
 print("PASS: conversation scope, pinned provider, profile routes and untrusted links")
+
+func action(_ state: SurfaceReply.State, _ attempt: Int, list: Bool = true, found: Bool = false,
+            open: Bool = false, requested: Bool = true) -> SurfaceStep {
+    SurfaceStep.next(state, attempt: attempt, list: list, hasLinks: found,
+                     openingWebsite: open, requested: requested)
+}
+precondition(action(.waiting, 0) == .retry(0.35))
+precondition(action(.signin, 0) == .retry(0.35))
+precondition(action(.ready, 1, found: true) == .done)
+precondition(action(.ready, 1, list: false) == .done)
+precondition(action(.ready, 3) == .showWebsite)
+precondition(action(.ready, 3, requested: false) == .retry(2.5))
+precondition(action(.ready, 5, requested: false) == .showWebsite)
+precondition(action(.waiting, 5) == .showWebsite)
+precondition(action(.waiting, 5, list: false) == .done)
+precondition(action(.signin, 5, requested: false) == .unavailable)
+precondition(action(.site, 0, open: true) == .done)
+precondition(action(.waiting, 0, open: true) == .retry(0.7))
+precondition(action(.waiting, 2, open: true) == .done)
+print("PASS: delayed account and sidebar, pinned vs drawer, bounded retries and website fallback")
