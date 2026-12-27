@@ -1,0 +1,33 @@
+// Derived from GPT-13 fcf6960. Modified by MiniChat, GPL-3.0. See NOTICE.md.
+import Foundation
+import GeckoView
+
+enum GPTSitePermissionStore {
+    private static let defaultsKey = "GPTSitePermissions"
+
+    static func decision(
+        for permission: ContentPermission.Permission,
+        host: String
+    ) -> Bool? {
+        let values = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Bool]
+        return values?[key(for: permission, host: host)]
+    }
+
+    static func setDecision(
+        _ allowed: Bool,
+        for permission: ContentPermission.Permission,
+        host: String
+    ) {
+        var values = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Bool] ?? [:]
+        values[key(for: permission, host: host)] = allowed
+        UserDefaults.standard.set(values, forKey: defaultsKey)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
+    }
+
+    private static func key(for permission: ContentPermission.Permission, host: String) -> String {
+        "\(host.lowercased())|\(permission.rawValue)"
+    }
+}
