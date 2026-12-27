@@ -1,7 +1,6 @@
-"""MiniChat packaging for Windows with Apple arm64 cross-target LLVM."""
+"""Package the signed MiniChat UI and corresponding upstream iOS release."""
 from pathlib import Path
 import sys, os, shutil, plistlib, hashlib, zipfile, json, subprocess, re, datetime, copy
-from collections import defaultdict
 sys.path.insert(0, '.buildlibs')
 import lief
 from PIL import Image, ImageDraw
@@ -18,7 +17,7 @@ OUT=Path('dist')
 APP='Payload/Reynard.app/'
 HELP='PlugIns/Reynard Helper.appex/'
 GECKO='Frameworks/GeckoView.framework/Frameworks/application.ini'
-SHELL='1.0.0'
+SHELL='1.1.0'
 LIB='@executable_path/Frameworks/MiniChat.dylib'
 LLVM=Path(os.environ.get('LLVM_PATH',r'C:\Program Files\LLVM\bin'))
 INITIAL=('0.26.1','e0cc40bb53c9a7a5ccafa077f2df5a0f7fc8a0717134eab2ad507bcd7845f5ac')
@@ -44,37 +43,15 @@ def fetch():
         github('release','download','v2.1.5-procursus8','-R','ProcursusTeam/ldid','-p',LDID.name)
     return tag,digest
 
-def compile_shell():
-    obj=CACHE/'MiniChat.o'
-    dll=CACHE/'MiniChat.dylib'
-    run(LLVM/'clang.exe','-target','arm64-apple-ios15.0','-fobjc-arc','-fblocks','-Oz','-Wall','-Werror','-c','src/MiniChat.m','-o',obj)
-    # Supply linker import declarations only. Do not ship any SDK libraries.
-    defs=defaultdict(list)
-    for s in run(LLVM/'llvm-nm.exe','-u',obj).decode().split():
-        if s.startswith(('_UI','_OBJC_CLASS_$_UI')): name='UIKit'
-        elif s.startswith(('_NS','_OBJC_')): name='Foundation'
-        elif s.startswith(('_objc','__objc')): name='objc'
-        elif s=='___CFConstantStringClassReference': name='CoreFoundation'
-        elif s in ['__NSConcreteStackBlock','___stack_chk_fail','___stack_chk_guard','_memcpy','_memset','_bzero']: name='System'
-        else: raise RuntimeError('Unknown import '+s)
-        defs[name].append(s)
-    stubs=[]
-    for name,syms in defs.items():
-        install={'System':'/usr/lib/libSystem.B.dylib','objc':'/usr/lib/libobjc.A.dylib'}.get(name,f'/System/Library/Frameworks/{name}.framework/{name}')
-        path=CACHE/(name+'.tbd')
-        path.write_text(f"""--- !tapi-tbd
-tbd-version: 4
-targets: [ arm64-ios ]
-install-name: '{install}'
-exports:
-  - targets: [ arm64-ios ]
-    symbols: [ {', '.join(syms)} ]
-...
-""",encoding='ascii')
-        stubs.append(path)
-    run(LLVM/'ld64.lld.exe','-arch','arm64','-platform_version','ios','15.0','15.6','-dylib','-install_name',LIB,'-o',dll,obj,*stubs)
-    run(LDID,'-S','-I'+BUNDLE+'.ui',dll)
-    return dll.read_bytes()
+def prepare_ui(tag):
+    ui=CACHE/'MiniChat.dylib'
+    require((CACHE/'engine-tag').read_text().strip()==tag,'UI was built for another release')
+    require(ui.is_file(),'Run compile.sh on macOS first')
+    require(b'MiniChatSceneDelegate' in ui.read_bytes(), 'No single-site scene')
+    temp=CACHE/'MiniChat-signed.dylib'
+    shutil.copyfile(ui,temp)
+    run(LDID,'-S','-I'+BUNDLE+'.ui',temp)
+    return temp.read_bytes()
 
 def icon(n):
     # Original vector-style chat bubble with a four-point star.
@@ -104,8 +81,6 @@ def signed(z, sub, name, identifier):
     xml=path.with_suffix('.plist')
     xml.write_bytes(plistlib.dumps(ent))
     if not sub:
-        for token in ['_TtC7Reynard13BrowserChrome','_TtC7Reynard19AddressBarTextField','_TtC7Reynard11ContentView','_TtC7Reynard14WebContentView','Settings.AppUpdateAvailable','customURL','newTabDisplayOption','scrollToHideToolbarEnabled','newTabKeyCommand:','reloadPageKeyCommand:','goBackKeyCommand:','showDownloadsKeyCommand:','closeOtherTabsKeyCommand:']:
-            require(token.encode() in binary,'Upstream interface changed: '+token)
         require(len(ORIGINAL)==len(FEED) and binary.count(ORIGINAL.encode())==1,'Updater needs review')
         binary=binary.replace(ORIGINAL.encode(),FEED.encode())
         app=lief.parse(binary)
@@ -128,8 +103,8 @@ def pack(tag,digest):
     require(sha(LDID)==LDID_SHA,'ldid checksum failed')
     source=Path('Reynard-TrollStore.tipa')
     require(sha(source)==digest,'Reynard checksum failed')
-    ui=compile_shell()
-    version=tag.rsplit('.',1)[0]+'.'+str(int(tag.split('.')[-1])*100+1)
+    ui=prepare_ui(tag)
+    version=tag.rsplit('.',1)[0]+'.'+str(int(tag.split('.')[-1])*100+2)
     appFile=OUT/'MiniChat.tipa'
     with zipfile.ZipFile(source) as z:
         pl=plistlib.loads(z.read(APP+'Info.plist'))
@@ -140,7 +115,10 @@ def pack(tag,digest):
         gecko=re.search(rb'(?m)^Version=([0-9.]+)',z.read(APP+GECKO))[1].decode()
         pl.update(CFBundleDisplayName='MiniChat',CFBundleIdentifier=BUNDLE,MiniVersion=SHELL,MiniReynardVersion=tag,MiniGeckoVersion=gecko,
                   MinimumOSVersion='15.0',LSApplicationQueriesSchemes=['apple-magnifier'],NSUserActivityTypes=[BUNDLE+'.UserActivity.create-window'])
-        pl['UIApplicationSceneManifest']['UIApplicationSupportsMultipleScenes']=False
+        pl['UIApplicationSceneManifest']={'UIApplicationSupportsMultipleScenes':False,
+            'UISceneConfigurations':{'UIWindowSceneSessionRoleApplication':[
+                {'UISceneConfigurationName':'Default Configuration','UISceneDelegateClassName':'MiniChatSceneDelegate'}]}}
+        pl.pop('NSUserActivityTypes',None)
         pl.pop('CFBundleURLTypes',None)
         helper.update(CFBundleIdentifier=BUNDLE+'.Helper',CFBundleDisplayName='MiniChat Helper')
         for item in (pl,helper):
@@ -167,9 +145,13 @@ def pack(tag,digest):
     row=dict(version=version,date=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              minOSVersion='15.0',size=appFile.stat().st_size,sha256=sha(appFile),upstreamSHA256=digest,
              downloadURL=f'https://github.com/{REPO}/releases/download/v{version}/MiniChat.tipa',
-             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 非官方 ChatGPT 网页客户端。')
+             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 单站点客户端，首次启动直达 ChatGPT 登录页。')
     feed=dict(apps=[dict(name='MiniChat',bundleIdentifier=BUNDLE,trollstore=[row],versions=[],jailbroken=[])])
     (OUT/'updatefeed.json').write_text(json.dumps(feed,indent=2,ensure_ascii=False),encoding='utf-8')
+    for key in ['base-commit','firefox-commit']:
+        value=(CACHE/key).read_text().strip()
+        require(re.fullmatch('[0-9a-f]{40}',value),'Invalid source revision')
+        (OUT/key).write_text(value,encoding='ascii')
     (OUT/'SHA256SUMS.txt').write_text(row['sha256']+'  MiniChat.tipa\n',encoding='ascii')
     print(json.dumps(row))
 if __name__=='__main__':

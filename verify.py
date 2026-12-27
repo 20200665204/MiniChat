@@ -52,7 +52,20 @@ def verify():
         app=lief.parse(b)
         require(LIB in [lib.name for lib in app.libraries],'Missing UI')
         ui=lief.parse(z.read(APP+'Frameworks/MiniChat.dylib'))
-        require(ui.has_section('__objc_nlclslist'),'Shell initializer missing')
+        manifest=plistlib.loads(z.read(APP+'Info.plist'))['UIApplicationSceneManifest']
+        scenes=manifest['UISceneConfigurations']['UIWindowSceneSessionRoleApplication']
+        require(len(scenes)==1 and scenes[0]['UISceneDelegateClassName']=='MiniChatSceneDelegate','Wrong entry point')
+        data=z.read(APP+'Frameworks/MiniChat.dylib')
+        for key in [b'MiniChatSceneDelegate',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
+            require(key in data,'Missing UI feature '+str(key))
+        require(b'newTabKeyCommand:' not in data and b'Reynard.BrowserChrome' not in data,'Old UI')
+        require('@rpath/GeckoView.framework/GeckoView' in [lib.name for lib in ui.libraries],'No GeckoView link')
+        path=CACHE/'verified-ui.dylib'
+        path.write_bytes(data)
+        exports=run(LLVM/'llvm-objdump.exe','--macho','--exports-trie',path)
+        require(b'_OBJC_CLASS_$_MiniChatSceneDelegate' in exports, 'Scene class not exported')
+        require(b'scene:willConnectToSession:options:' in data,'Scene callback missing')
+        print('PASS: single site, login endpoint, no tab commands, GeckoView link')
         print('PASS: both device families, unchanged engine, update feed, ZIP CRC, arm64, signed pages:',pages)
 if __name__=='__main__': verify()
 
