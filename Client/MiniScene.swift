@@ -3,9 +3,9 @@ import UIKit
 import GeckoView
 
 @objc(MiniChatSceneDelegate)
-final class MiniScene: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
-    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+public final class MiniScene: UIResponder, UIWindowSceneDelegate {
+    public var window: UIWindow?
+    public func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let ws = scene as? UIWindowScene else { return }
         let win = UIWindow(windowScene: ws)
@@ -14,10 +14,10 @@ final class MiniScene: UIResponder, UIWindowSceneDelegate {
         window = win
         win.makeKeyAndVisible()
     }
-    func sceneDidBecomeActive(_ scene: UIScene) {
+    public func sceneDidBecomeActive(_ scene: UIScene) {
         (window?.rootViewController as? GPTBrowserViewController)?.activate(true)
     }
-    func sceneDidEnterBackground(_ scene: UIScene) {
+    public func sceneDidEnterBackground(_ scene: UIScene) {
         (window?.rootViewController as? GPTBrowserViewController)?.activate(false)
     }
 }

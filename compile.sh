@@ -31,6 +31,8 @@ cp base/browser/{GeckoView/Runtime/GeckoRuntimeBridge.h,GeckoView/Support/WebReq
 sed '/TSUtils.h/d' base/browser/GeckoView/View/GeckoView.h > "$gv/Headers/GeckoView.h"
 echo 'framework module GeckoView { umbrella header "GeckoView.h" export * module * { export * } }' > "$gv/Modules/module.modulemap"
 xcodebuild -version
+xcrun swiftc "$root/Client/GPTNavigationPolicy.swift" "$root/Tests/main.swift" -o test-navigation
+./test-navigation
 FLAGS=(-sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -swift-version 5 -F "$frameworks" -target arm64-apple-ios13.0)
 xcrun swiftc "${FLAGS[@]}" -parse-as-library -module-name GeckoView -import-underlying-module -emit-module -emit-module-path "$gv/Modules/GeckoView.swiftmodule/arm64-apple-ios.swiftmodule" $(find base/browser/GeckoView -name '*.swift') >module.log 2>&1 || { grep -A5 'error:' module.log | head -120; exit 1; }
 xcrun swiftc "${FLAGS[@]}" -target arm64-apple-ios15.0 -module-name MiniChatUI -emit-library -O -framework GeckoView -Xlinker -install_name -Xlinker '@executable_path/Frameworks/MiniChat.dylib' "$root"/Client/*.swift -o MiniChat.dylib >client.log 2>&1 || { grep -A6 -E 'error:|Undefined symbols|not found|referenced from' client.log | head -150; tail -16 client.log; exit 1; }

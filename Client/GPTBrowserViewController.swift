@@ -212,7 +212,10 @@ final class GPTBrowserViewController: UIViewController {
             target: self,
             action: #selector(showSettings)
         )
-        toolbar.items = [backItem, flexible, reload, flexible, downloadsItem, flexible, settings]
+        let home = UIBarButtonItem(image: UIImage(systemName: "bubble.left"), style: .plain, target: self, action: #selector(returnHome))
+        home.accessibilityLabel = "ChatGPT 首页"
+        settings.accessibilityLabel = "登录与更新"
+        toolbar.items = [backItem, flexible, reload, flexible, home, flexible, downloadsItem, flexible, settings]
     }
 
     private func configureSession() {
@@ -409,7 +412,7 @@ extension GPTBrowserViewController: NavigationDelegate {
     func onLocationChange(session: GeckoSession, url: String?, permissions: [ContentPermission]) {
         guard let url = url.flatMap(URL.init(string:)) else { return }
         currentURL = url
-        if url.host == "chatgpt.com", url.path == "/" || url.path.hasPrefix("/c/") {
+        if url.host == "chatgpt.com", url.path.isEmpty || url.path == "/" || url.path.hasPrefix("/c/") {
             UserDefaults.standard.set(true, forKey: "MiniChat.didReachHome")
         }
         updateUserAgent(for: url)
@@ -475,7 +478,7 @@ extension GPTBrowserViewController: NavigationDelegate {
 
 extension GPTBrowserViewController: ProgressDelegate {
     func onPageStart(session: GeckoSession, url: String) {
-        retry.isHidden = true
+        if waitingForPaint { startWatchdog() }
         progressView.isHidden = false
         progressView.progress = 0.05
     }
