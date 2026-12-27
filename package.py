@@ -148,7 +148,7 @@ def pack(tag,digest):
     row=dict(version=version,date=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              minOSVersion='15.0',size=appFile.stat().st_size,sha256=sha(appFile),upstreamSHA256=digest,
              downloadURL=f'https://github.com/{REPO}/releases/download/v{version}/MiniChat.tipa',
-             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 换用青绿色双气泡图标。iPad 使用平板宽度，iPhone 横屏保持紧凑。优化旋转、键盘避让和平台切换。请用 TrollStore 覆盖安装，保留登录数据。')
+             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 换用白底四色渐变图标。iPad 使用平板宽度，iPhone 横屏保持紧凑。优化旋转、键盘避让和平台切换。请用 TrollStore 覆盖安装，保留登录数据。')
     feed=dict(apps=[dict(name='MiniChat',bundleIdentifier=BUNDLE,trollstore=[row],versions=[],jailbroken=[])])
     (OUT/'updatefeed.json').write_text(json.dumps(feed,indent=2,ensure_ascii=False),encoding='utf-8')
     for key in ['base-commit','firefox-commit']:

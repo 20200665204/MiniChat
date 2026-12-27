@@ -1,4 +1,4 @@
-<img src="Assets/MiniChat.png" width="96" alt="MiniChat 双气泡图标，左上为 ChatGPT，右下为 Gemini">
+<img src="Assets/MiniChat.png" width="96" alt="MiniChat 白底图标，六瓣交织图形采用 Gemini 风格的四色渐变">
 
 # MiniChat
 
