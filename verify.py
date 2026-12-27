@@ -81,8 +81,9 @@ def verify():
         scenes=manifest['UISceneConfigurations']['UIWindowSceneSessionRoleApplication']
         require(len(scenes)==1 and scenes[0]['UISceneDelegateClassName']=='MiniChatSceneDelegate','Wrong entry point')
         data=z.read(APP+'Frameworks/MiniChat.dylib')
-        require(b'keyboardLayoutGuide' in data and b'notifyScreenOrientationChanged' in data,
-                'Missing keyboard or rotation support')
+        check_layout_support(data)
+        require(b'notifyScreenOrientationChanged' in z.read(prefix+'GeckoView'),
+                'Missing GeckoView orientation API')
         for key in [b'MiniChatSceneDelegate',b'https://gemini.google.com/app',b'MiniChat.lastPlatform',b'PlatformHost',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
             require(key in data,'Missing UI feature '+str(key))
         require(b'newTabKeyCommand:' not in data and b'Reynard.BrowserChrome' not in data,'Old UI')

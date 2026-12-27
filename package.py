@@ -46,14 +46,19 @@ def fetch():
         github('release','download','v2.1.5-procursus8','-R','ProcursusTeam/ldid','-p',LDID.name)
     return tag,digest
 
+# Swift can dispatch GeckoSession methods through its vtable. The imported
+# method name then lives in GeckoView, while the caller is in MiniChat.
+def check_layout_support(data):
+    for marker in (b'ChatDevice', b'keyboardLayoutGuide', b'setFollowsUndockedKeyboard:', b'syncOrientation'):
+        require(marker in data,'Recompile the device-aware client, missing '+marker.decode())
+
 def prepare_ui(tag):
     ui=CACHE/'MiniChat.dylib'
     require((CACHE/'engine-tag').read_text().strip()==tag,'UI was built for another release')
     require(ui.is_file(),'Run compile.sh on macOS first')
     data=ui.read_bytes()
     require(b'MiniChatSceneDelegate' in data, 'No MiniChat scene')
-    require(b'keyboardLayoutGuide' in data and b'notifyScreenOrientationChanged' in data,
-            'Recompile the device-aware client before packaging')
+    check_layout_support(data)
     temp=CACHE/'MiniChat-signed.dylib'
     shutil.copyfile(ui,temp)
     run(LDID,'-S','-I'+BUNDLE+'.ui',temp)
