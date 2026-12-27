@@ -1,0 +1,58 @@
+"""Validate the final archive independently of the packager's intermediate files."""
+from package import *
+import struct
+def codesign(data):
+    app=lief.parse(data)
+    ok, reason=lief.MachO.check_layout(app)
+    require(ok,reason)
+    require(app.header.cpu_type==lief.MachO.Header.CPU_TYPE.ARM64,'not ARM64')
+    sig=data[app.code_signature.data_offset:]
+    magic,length,n=struct.unpack_from('>III',sig)
+    require(magic==0xfade0cc0 and length<=len(sig),'Invalid signature header')
+    pages=0
+    for i in range(n):
+        slot,off=struct.unpack_from('>II',sig,12+8*i)
+        if slot: continue
+        directory=sig[off:]
+        magic,_,_,_,hashoff,_,_,count,limit,size,kind,_,exponent=struct.unpack_from('>9I4B',directory)
+        require(magic==0xfade0c02 and limit==app.code_signature.data_offset,'Bad code limit')
+        step=1<<exponent
+        require(count==(limit+step-1)//step,'Wrong page count')
+        for j in range(count):
+            digest=hashlib.new({1:'sha1',2:'sha256'}[kind],data[j*step:min((j+1)*step,limit)]).digest()
+            require(digest==directory[hashoff+j*size:hashoff+(j+1)*size],'Page integrity failed')
+        pages+=count
+    require(pages>0,'No page hashes')
+    return pages
+def verify():
+    feed=json.loads((OUT/'updatefeed.json').read_text(encoding='utf-8'))
+    row=feed['apps'][0]['trollstore'][0]
+    file=OUT/'MiniChat.tipa'
+    require(file.stat().st_size==row['size'] and sha(file)==row['sha256'],'Archive mismatch')
+    require(row['downloadURL']==f"https://github.com/{REPO}/releases/download/v{row['version']}/MiniChat.tipa",'URL mismatch')
+    with zipfile.ZipFile(file) as z, zipfile.ZipFile('Reynard-TrollStore.tipa') as src:
+        require(z.testzip() is None,'ZIP CRC failed')
+        require(len(z.namelist())==len(set(z.namelist())),'Duplicate names')
+        require(not any('OpenIn.appex' in s or '..' in s.split('/') or not s.startswith('Payload/') for s in z.namelist()),'Unexpected entries')
+        for sub in ['',HELP]:
+            info=plistlib.loads(z.read(APP+sub+'Info.plist'))
+            require(info['CFBundleIdentifier']==BUNDLE+('.Helper' if sub else ''),'Bad identifier')
+            require(info['CFBundleShortVersionString']==row['version'],'Bad version')
+            require(set(info['UIDeviceFamily'])=={1,2},'Both device types required')
+        pages=0
+        for name in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib']:
+            require(z.getinfo(APP+name).external_attr>>16 & 0o111,'Not executable')
+            pages+=codesign(z.read(APP+name))
+        for item in src.infolist():
+            if item.filename.startswith(APP+'Frameworks/') or item.filename==APP+'ts_ptrace_jit':
+                require(z.getinfo(item.filename).CRC==item.CRC,'Engine changed: '+item.filename)
+        require(hashlib.sha256(z.read(APP+'Frameworks/XUL')).digest()==hashlib.sha256(src.read(APP+'Frameworks/XUL')).digest(),'XUL changed')
+        b=z.read(APP+'Reynard')
+        require(FEED.encode() in b and ORIGINAL.encode() not in b,'Update channel mismatch')
+        app=lief.parse(b)
+        require(LIB in [lib.name for lib in app.libraries],'Missing UI')
+        ui=lief.parse(z.read(APP+'Frameworks/MiniChat.dylib'))
+        require(ui.has_section('__objc_nlclslist'),'Shell initializer missing')
+        print('PASS: both device families, unchanged engine, update feed, ZIP CRC, arm64, signed pages:',pages)
+if __name__=='__main__': verify()
+
