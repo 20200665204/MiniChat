@@ -32,6 +32,8 @@ jobs:
     if: needs.check.outputs.needed == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,7 +41,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - run: python -m pip install --only-binary=:all: -r requirements.txt
+      - run: 'python -m pip install --only-binary=:all: -r requirements.txt'
       - run: python package.py --latest
         env:
           GH_TOKEN: ${{ github.token }}
