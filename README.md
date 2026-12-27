@@ -1,8 +1,8 @@
-<img src="Assets/MiniChat.png" width="96" alt="MiniChat 青绿色双气泡图标">
+<img src="Assets/MiniChat.png" width="96" alt="MiniChat 双气泡图标，左上为 ChatGPT，右下为 Gemini">
 
 # MiniChat
 
-适用于 TrollStore 的非官方 ChatGPT 和 Gemini 网页客户端。通过 [Reynard](https://github.com/minh-ton/reynard-browser) 和 Gecko 直接连接 [ChatGPT](https://chatgpt.com/) 和 [Gemini](https://gemini.google.com/app)。本项目与 OpenAI、Google、Mozilla 和 Reynard 作者没有隶属关系。
+适用于 TrollStore 的非官方 ChatGPT 和 Gemini 网页客户端。通过 [Reynard](https://github.com/minh-ton/reynard-browser) 和 Gecko 直接连接 [ChatGPT](https://chatgpt.com/) 和 [Gemini](https://gemini.google.com/app)。本项目与 OpenAI、Google、Mozilla 和 Reynard 作者没有隶属关系。图标中的标志用于说明支持的平台，相关商标归各自权利人所有。
 
 [下载 MiniChat.tipa](https://github.com/20200665204/MiniChat/releases/latest/download/MiniChat.tipa) · [下载 MiniChat.ipa](https://github.com/20200665204/MiniChat/releases/latest/download/MiniChat.ipa) · [版本和 SHA-256](https://github.com/20200665204/MiniChat/releases/latest) · [构建状态](https://github.com/20200665204/MiniChat/actions)
 
