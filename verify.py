@@ -43,7 +43,19 @@ def verify():
         for name in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib']:
             require(z.getinfo(APP+name).external_attr>>16 & 0o111,'Not executable')
             pages+=codesign(z.read(APP+name))
+        prefix=APP+containers.ROOT
+        script=z.read(prefix+containers.SCRIPT)
+        expected=containers.patched(src.read(prefix+containers.SCRIPT),src.read(prefix+containers.NAVIGATION))
+        require(script==expected, "Incorrect context logic")
+        resources=plistlib.loads(z.read(prefix+containers.SEAL))
+        require(resources['files2'][containers.SCRIPT]['hash2']==hashlib.sha256(script).digest(), "Incorrect resource seal")
+        before=lief.parse(src.read(prefix+'GeckoView'))
+        after=lief.parse(z.read(prefix+'GeckoView'))
+        require(bytes(before.get_section('__text').content)==bytes(after.get_section('__text').content), "Modified GeckoView code")
+        require(z.getinfo(prefix+'GeckoView').external_attr>>16 & 0o111,'Not executable')
+        pages+=codesign(z.read(prefix+'GeckoView'))
         for item in src.infolist():
+            if item.filename.removeprefix(prefix) in containers.FILES: continue
             if item.filename.startswith(APP+'Frameworks/') or item.filename==APP+'ts_ptrace_jit':
                 require(z.getinfo(item.filename).CRC==item.CRC,'Engine changed: '+item.filename)
         require(hashlib.sha256(z.read(APP+'Frameworks/XUL')).digest()==hashlib.sha256(src.read(APP+'Frameworks/XUL')).digest(),'XUL changed')
@@ -56,7 +68,7 @@ def verify():
         scenes=manifest['UISceneConfigurations']['UIWindowSceneSessionRoleApplication']
         require(len(scenes)==1 and scenes[0]['UISceneDelegateClassName']=='MiniChatSceneDelegate','Wrong entry point')
         data=z.read(APP+'Frameworks/MiniChat.dylib')
-        for key in [b'MiniChatSceneDelegate',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
+        for key in [b'MiniChatSceneDelegate',b'https://gemini.google.com/app',b'MiniChat.lastPlatform',b'PlatformHost',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
             require(key in data,'Missing UI feature '+str(key))
         require(b'newTabKeyCommand:' not in data and b'Reynard.BrowserChrome' not in data,'Old UI')
         require('@rpath/GeckoView.framework/GeckoView' in [lib.name for lib in ui.libraries],'No GeckoView link')
@@ -65,7 +77,7 @@ def verify():
         exports=run(LLVM/'llvm-objdump.exe','--macho','--exports-trie',path)
         require(b'_OBJC_CLASS_$_MiniChatSceneDelegate' in exports, 'Scene class not exported')
         require(b'scene:willConnectToSession:options:' in data,'Scene callback missing')
-        print('PASS: single site, login endpoint, no tab commands, GeckoView link')
-        print('PASS: both device families, unchanged engine, update feed, ZIP CRC, arm64, signed pages:',pages)
+        print('PASS: dual site, separate GeckoView context, signed resource, login routes, native UI')
+        print('PASS: both device families, unchanged XUL and GeckoView code, update feed, ZIP CRC, arm64, signed pages:',pages)
 if __name__=='__main__': verify()
 

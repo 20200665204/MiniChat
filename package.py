@@ -3,6 +3,7 @@ from pathlib import Path
 import sys, os, shutil, plistlib, hashlib, zipfile, json, subprocess, re, datetime, copy
 sys.path.insert(0, '.buildlibs')
 import lief
+import containers
 from PIL import Image, ImageDraw
 
 BASE='minh-ton/reynard-browser'
@@ -17,7 +18,7 @@ OUT=Path('dist')
 APP='Payload/Reynard.app/'
 HELP='PlugIns/Reynard Helper.appex/'
 GECKO='Frameworks/GeckoView.framework/Frameworks/application.ini'
-SHELL='1.1.0'
+SHELL='1.2.0'
 LIB='@executable_path/Frameworks/MiniChat.dylib'
 LLVM=Path(os.environ.get('LLVM_PATH',r'C:\Program Files\LLVM\bin'))
 INITIAL=('0.26.1','e0cc40bb53c9a7a5ccafa077f2df5a0f7fc8a0717134eab2ad507bcd7845f5ac')
@@ -47,7 +48,7 @@ def prepare_ui(tag):
     ui=CACHE/'MiniChat.dylib'
     require((CACHE/'engine-tag').read_text().strip()==tag,'UI was built for another release')
     require(ui.is_file(),'Run compile.sh on macOS first')
-    require(b'MiniChatSceneDelegate' in ui.read_bytes(), 'No single-site scene')
+    require(b'MiniChatSceneDelegate' in ui.read_bytes(), 'No MiniChat scene')
     temp=CACHE/'MiniChat-signed.dylib'
     shutil.copyfile(ui,temp)
     run(LDID,'-S','-I'+BUNDLE+'.ui',temp)
@@ -104,7 +105,7 @@ def pack(tag,digest):
     source=Path('Reynard-TrollStore.tipa')
     require(sha(source)==digest,'Reynard checksum failed')
     ui=prepare_ui(tag)
-    version=tag.rsplit('.',1)[0]+'.'+str(int(tag.split('.')[-1])*100+2)
+    version=tag.rsplit('.',1)[0]+'.'+str(int(tag.split('.')[-1])*100+3)
     appFile=OUT/'MiniChat.tipa'
     with zipfile.ZipFile(source) as z:
         pl=plistlib.loads(z.read(APP+'Info.plist'))
@@ -130,6 +131,8 @@ def pack(tag,digest):
                'Reynard':signed(z,'','Reynard',BUNDLE),
                HELP+'Reynard Helper':signed(z,HELP,'Reynard Helper',BUNDLE+'.Helper'),
                'Frameworks/MiniChat.dylib':ui}
+        for rel,local in containers.FILES.items():
+            edits[containers.ROOT+rel]=(CACHE/'context'/local).read_bytes()
         for filename,n in [('Mini60@2x',120),('Mini60@3x',180),('Mini76@2x~ipad',152),('Mini83@2x~ipad',167)]:
             edits[filename+'.png']=icon(n)
         with zipfile.ZipFile(appFile,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as out:
@@ -140,12 +143,12 @@ def pack(tag,digest):
             for k,data in edits.items():
                 item=zipfile.ZipInfo(APP+k)
                 item.create_system=3
-                item.external_attr=(0o100755 if k in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib'] else 0o100644)<<16
+                item.external_attr=(0o100755 if k in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib',containers.ROOT+'GeckoView'] else 0o100644)<<16
                 out.writestr(item,data,compress_type=zipfile.ZIP_DEFLATED)
     row=dict(version=version,date=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              minOSVersion='15.0',size=appFile.stat().st_size,sha256=sha(appFile),upstreamSHA256=digest,
              downloadURL=f'https://github.com/{REPO}/releases/download/v{version}/MiniChat.tipa',
-             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 单站点客户端，首次启动直达 ChatGPT 登录页。')
+             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 支持 ChatGPT 和 Gemini 分开登录、底部切换与上次平台恢复。请覆盖安装保留原有数据。')
     feed=dict(apps=[dict(name='MiniChat',bundleIdentifier=BUNDLE,trollstore=[row],versions=[],jailbroken=[])])
     (OUT/'updatefeed.json').write_text(json.dumps(feed,indent=2,ensure_ascii=False),encoding='utf-8')
     for key in ['base-commit','firefox-commit']:
