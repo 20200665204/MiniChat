@@ -1,4 +1,4 @@
-// MiniChat • GPL-3.0. Dedicated window, independent of browser tab restoration.
+// MiniChat • GPL-3.0. One window with two persistent provider sessions.
 import UIKit
 import GeckoView
 
@@ -10,15 +10,15 @@ public final class MiniScene: UIResponder, UIWindowSceneDelegate {
         guard let ws = scene as? UIWindowScene else { return }
         let win = UIWindow(windowScene: ws)
         win.backgroundColor = .systemBackground
-        win.rootViewController = GPTBrowserViewController()
+        win.rootViewController = PlatformHost()
         window = win
         win.makeKeyAndVisible()
     }
     public func sceneDidBecomeActive(_ scene: UIScene) {
-        (window?.rootViewController as? GPTBrowserViewController)?.activate(true)
+        (window?.rootViewController as? PlatformHost)?.activate(true)
     }
     public func sceneDidEnterBackground(_ scene: UIScene) {
-        (window?.rootViewController as? GPTBrowserViewController)?.activate(false)
+        (window?.rootViewController as? PlatformHost)?.activate(false)
     }
 }
 

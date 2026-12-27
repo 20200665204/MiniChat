@@ -17,9 +17,9 @@ private func makeWebsiteModeSetting(
     )
 }
 
-private func makeReynardGPTInitialSession() -> GeckoSession {
+private func makeInitialSession(_ platform: ChatPlatform) -> GeckoSession {
     let configuration = GPTUserAgentPolicy().configuration(
-        for: GPTNavigationPolicy.homeURL,
+        for: platform.homeURL,
         geckoVersion: GeckoRuntime.version
     )
     return GeckoSession(
@@ -36,21 +36,31 @@ final class GPTBrowserViewController: UIViewController {
     private let geckoView = GeckoView()
     private let toolbar = UIToolbar()
     private let progressView = UIProgressView(progressViewStyle: .bar)
-    private let policy = GPTNavigationPolicy()
+    let platform: ChatPlatform
+    var switchPlatform: ((ChatPlatform) -> Void)?
+    private let policy: GPTNavigationPolicy
     private let userAgentPolicy = GPTUserAgentPolicy()
     private let selectionController = GPTSelectionController()
-    private let session = makeReynardGPTInitialSession()
+    private let session: GeckoSession
     private let downloadStore = GPTDownloadStore.shared
     private var geckoTopConstraint: NSLayoutConstraint?
     private var geckoBottomConstraint: NSLayoutConstraint?
     private var focusedInputOffset: CGFloat = 0
     private var filePicker: GPTFilePicker?
     private var authenticationFlowActive = false
-    private var activeUserAgentConfiguration = GPTUserAgentPolicy().configuration(
-        for: GPTNavigationPolicy.homeURL,
+    private lazy var activeUserAgentConfiguration = GPTUserAgentPolicy().configuration(
+        for: platform.homeURL,
         geckoVersion: GeckoRuntime.version
     )
-    private var currentURL = GPTNavigationPolicy.homeURL
+    private var currentURL: URL
+    init(platform: ChatPlatform) {
+        self.platform = platform
+        policy = GPTNavigationPolicy(platform)
+        session = makeInitialSession(platform)
+        currentURL = platform.homeURL
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic only") }
     private var lastExternalOpen: (url: URL, date: Date)?
 
     private lazy var backItem = UIBarButtonItem(
@@ -69,7 +79,6 @@ final class GPTBrowserViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        MiniUpdates.check(from: self)
         view.backgroundColor = .systemBackground
         configureLayout()
         configureToolbar()
@@ -134,7 +143,7 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     @objc private func keyboardWillShow(_ notification: Notification) {
-        guard view.window != nil,
+        guard view.window != nil, !view.isHidden,
               focusedInputOffset == 0,
               let frameValue = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else {
             return
@@ -201,21 +210,29 @@ final class GPTBrowserViewController: UIViewController {
     private func configureToolbar() {
         backItem.isEnabled = false
         let flexible = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-        let reload = UIBarButtonItem(
-            barButtonSystemItem: .refresh,
-            target: self,
-            action: #selector(reloadPage)
-        )
         let settings = UIBarButtonItem(
-            image: UIImage(systemName: "gearshape"),
-            style: .plain,
-            target: self,
-            action: #selector(showSettings)
+            image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(showSettings)
         )
-        let home = UIBarButtonItem(image: UIImage(systemName: "bubble.left"), style: .plain, target: self, action: #selector(returnHome))
-        home.accessibilityLabel = "ChatGPT 首页"
         settings.accessibilityLabel = "登录与更新"
-        toolbar.items = [backItem, flexible, reload, flexible, home, flexible, downloadsItem, flexible, settings]
+        let selector = UISegmentedControl(items: ChatPlatform.allCases.map(\.title))
+        selector.selectedSegmentIndex = ChatPlatform.allCases.firstIndex(of: platform) ?? 0
+        selector.accessibilityLabel = "切换对话平台"
+        selector.addTarget(self, action: #selector(changePlatform(_:)), for: .valueChanged)
+        selector.widthAnchor.constraint(equalToConstant: UIDevice.current.userInterfaceIdiom == .pad ? 206 : 158).isActive = true
+        let switcher = UIBarButtonItem(customView: selector)
+        let reload = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reloadPage))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            toolbar.items = [backItem, reload, flexible, switcher, flexible, downloadsItem, settings]
+        } else {
+            toolbar.items = [backItem, flexible, switcher, flexible, settings]
+        }
+    }
+
+    @objc private func changePlatform(_ sender: UISegmentedControl) {
+        let index = sender.selectedSegmentIndex
+        sender.selectedSegmentIndex = ChatPlatform.allCases.firstIndex(of: platform) ?? 0
+        guard ChatPlatform.allCases.indices.contains(index) else { return }
+        switchPlatform?(ChatPlatform.allCases[index])
     }
 
     private func configureSession() {
@@ -225,13 +242,12 @@ final class GPTBrowserViewController: UIViewController {
         session.permissionDelegate = self
         session.promptDelegate = self
         session.selectionActionDelegate = selectionController
-        session.open()
+        session.open(windowId: platform.windowID())
         guard session.isOpen() else { showRecovery(); return }
         geckoView.session = session
         session.setActive(true)
         session.setFocused(true)
-        let initialURL = UserDefaults.standard.bool(forKey: "MiniChat.didReachHome")
-            ? GPTNavigationPolicy.homeURL.absoluteString : GPTNavigationPolicy.loginURL.absoluteString
+        let initialURL = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome")).absoluteString
         startWatchdog()
         if let url = URL(string: initialURL) {
             currentURL = url
@@ -275,7 +291,7 @@ final class GPTBrowserViewController: UIViewController {
     private var waitingForPaint = true
     private lazy var retry: UIButton = {
         var cfg = UIButton.Configuration.filled()
-        cfg.title = "重新打开 ChatGPT"
+        cfg.title = "重新打开 \(platform.title)"
         cfg.cornerStyle = .capsule
         let b = UIButton(configuration: cfg)
         b.translatesAutoresizingMaskIntoConstraints = false
@@ -289,6 +305,11 @@ final class GPTBrowserViewController: UIViewController {
     }()
 
     func activate(_ active: Bool) {
+        if !active {
+            viewIfLoaded?.endEditing(true)
+            focusedInputOffset = 0
+            updateFocusedInputConstraints()
+        }
         guard session.isOpen() else { return }
         session.setActive(active)
         session.setFocused(active)
@@ -314,17 +335,22 @@ final class GPTBrowserViewController: UIViewController {
     @objc private func returnHome() {
         guard session.isOpen() else { configureSession(); return }
         startWatchdog()
-        session.load(GPTNavigationPolicy.homeURL.absoluteString)
+        session.load(platform.homeURL.absoluteString)
     }
 
     @objc private func showSettings() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let alert = UIAlertController(title: "MiniChat " + version, message: currentURL.host ?? "ChatGPT", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "ChatGPT 首页", style: .default) { [weak self] _ in self?.returnHome() })
-        alert.addAction(UIAlertAction(title: "登录 ChatGPT", style: .default) { [weak self] _ in
-            self?.startWatchdog()
-            self?.session.load(GPTNavigationPolicy.loginURL.absoluteString)
+        let alert = UIAlertController(title: "MiniChat " + version, message: currentURL.host ?? platform.title, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: platform.title + " 首页", style: .default) { [weak self] _ in self?.returnHome() })
+        alert.addAction(UIAlertAction(title: "登录 " + platform.title, style: .default) { [weak self] _ in
+            guard let self else { return }
+            guard self.session.isOpen() else { self.configureSession(); return }
+            self.authenticationFlowActive = true
+            self.startWatchdog()
+            self.session.load(self.platform.loginURL.absoluteString)
         })
+        alert.addAction(UIAlertAction(title: "刷新当前页面", style: .default) { [weak self] _ in self?.reloadPage() })
+        alert.addAction(UIAlertAction(title: "查看下载", style: .default) { [weak self] _ in self?.showDownloads() })
         alert.addAction(UIAlertAction(title: "查看更新", style: .default) { _ in MiniUpdates.openReleases() })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         present(alert, animated: true)
@@ -385,6 +411,7 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func openInDefaultBrowserOnce(_ url: URL) {
+        guard !view.isHidden else { return }
         if let lastExternalOpen,
            lastExternalOpen.url == url,
            Date().timeIntervalSince(lastExternalOpen.date) < 1 {
@@ -395,7 +422,8 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func confirm(title: String, message: String?) async -> Bool {
-        await withCheckedContinuation { continuation in
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return false }
+        return await withCheckedContinuation { continuation in
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
                 continuation.resume(returning: false)
@@ -412,7 +440,7 @@ extension GPTBrowserViewController: NavigationDelegate {
     func onLocationChange(session: GeckoSession, url: String?, permissions: [ContentPermission]) {
         guard let url = url.flatMap(URL.init(string:)) else { return }
         currentURL = url
-        if url.host == "chatgpt.com", url.path.isEmpty || url.path == "/" || url.path.hasPrefix("/c/") {
+        if platform == .chatGPT, url.host == "chatgpt.com", url.path.isEmpty || url.path == "/" || url.path.hasPrefix("/c/") {
             UserDefaults.standard.set(true, forKey: "MiniChat.didReachHome")
         }
         updateUserAgent(for: url)
@@ -502,13 +530,13 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
         decideContentPermission permission: ContentPermission,
         session: GeckoSession
     ) async -> ContentPermission.Value {
-        guard let requestedPermission = permission.permission else { return .deny }
+        guard !view.isHidden, let requestedPermission = permission.permission else { return .deny }
         switch requestedPermission {
         case .persistentStorage, .storageAccess, .autoplay:
             return .allow
         case .camera, .microphone, .geolocation:
             let host = ContentPermission.permissionHost(from: permission.uri)
-            if let allowed = GPTSitePermissionStore.decision(
+            if let allowed = GPTSitePermissionStore.decision(platform: platform,
                 for: requestedPermission,
                 host: host
             ) {
@@ -518,9 +546,9 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
             }
             let allowed = await confirm(
                 title: "Allow \(host)?",
-                message: "This permission is required by the current ChatGPT page."
+                message: "当前 " + platform.title + " 页面请求使用此权限。"
             )
-            GPTSitePermissionStore.setDecision(allowed, for: requestedPermission, host: host)
+            GPTSitePermissionStore.setDecision(platform: platform, allowed, for: requestedPermission, host: host)
             let value: ContentPermission.Value = allowed ? .allow : .deny
             PermissionDelegate.setPermission(permission, value: value)
             return value
@@ -533,12 +561,13 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
         decideMediaPermission request: MediaPermissionRequest,
         session: GeckoSession
     ) async -> Bool {
+        guard !view.isHidden else { return false }
         var requested: [ContentPermission.Permission] = []
         if request.videoRequested { requested.append(.camera) }
         if request.audioRequested { requested.append(.microphone) }
         guard !requested.isEmpty else { return false }
 
-        let decisions = requested.map { GPTSitePermissionStore.decision(for: $0, host: request.host) }
+        let decisions = requested.map { GPTSitePermissionStore.decision(platform: platform, for: $0, host: request.host) }
         if decisions.contains(where: { $0 == false }) { return false }
         if decisions.allSatisfy({ $0 == true }) { return true }
 
@@ -554,7 +583,7 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
             message: "iOS may show an additional system permission prompt."
         )
         for permission in requested {
-            GPTSitePermissionStore.setDecision(allowed, for: permission, host: request.host)
+            GPTSitePermissionStore.setDecision(platform: platform, allowed, for: permission, host: request.host)
         }
         return allowed
     }
@@ -599,6 +628,7 @@ extension GPTBrowserViewController: ContentDelegate {
 
 extension GPTBrowserViewController: PromptDelegate {
     func onPrompt(session: GeckoSession, request: PromptRequest) async -> PromptResponse? {
+        guard !view.isHidden, view.window != nil else { return nil }
         switch request {
         case .alert(let request):
             _ = await confirm(title: request.title, message: request.message)
@@ -614,7 +644,7 @@ extension GPTBrowserViewController: PromptDelegate {
         case .folderUpload:
             return .folderUpload(allowed: await confirm(
                 title: "Upload this folder?",
-                message: "The selected folder contents will be shared with ChatGPT."
+                message: "将向 " + platform.title + " 上传所选文件夹的内容。"
             ))
         case .color(let request):
             return .color(request.value)

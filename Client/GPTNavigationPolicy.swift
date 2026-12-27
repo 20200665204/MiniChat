@@ -21,10 +21,43 @@ struct GPTNavigationContext: Equatable {
     let authenticationFlowActive: Bool
 }
 
-struct GPTNavigationPolicy {
-    static let homeURL = URL(string: "https://chatgpt.com/")!
+enum ChatPlatform: String, CaseIterable {
+    case chatGPT, gemini
 
-    static let loginURL = URL(string: "https://chatgpt.com/auth/login")!
+    var title: String { self == .chatGPT ? "ChatGPT" : "Gemini" }
+    var homeURL: URL {
+        switch self {
+        case .chatGPT: return URL(string: "https://chatgpt.com/")!
+        case .gemini: return URL(string: "https://gemini.google.com/app")!
+        }
+    }
+
+    var loginURL: URL {
+        switch self {
+        case .chatGPT: return URL(string: "https://chatgpt.com/auth/login")!
+        case .gemini: return URL(string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp")!
+        }
+    }
+
+    func initialURL(reachedChatHome: Bool) -> URL {
+        self == .chatGPT && !reachedChatHome ? loginURL : homeURL
+    }
+
+    func windowID() -> String {
+        let prefix = self == .chatGPT ? "MiniChatGPT-" : "MiniChatGemini-"
+        return prefix + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    }
+
+    static let lastKey = "MiniChat.lastPlatform"
+    static func restored(in defaults: UserDefaults = .standard) -> ChatPlatform {
+        ChatPlatform(rawValue: defaults.string(forKey: lastKey) ?? "") ?? .chatGPT
+    }
+}
+
+struct GPTNavigationPolicy {
+    let platform: ChatPlatform
+
+    init(_ platform: ChatPlatform = .chatGPT) { self.platform = platform }
 
     private static let chatGPTHosts: Set<String> = [
         "chatgpt.com",
@@ -64,7 +97,7 @@ struct GPTNavigationPolicy {
             return .deny
         }
 
-        // The restriction is deliberately top-level only. ChatGPT relies on
+        // The restriction is deliberately top-level only. Both sites rely on
         // cross-origin APIs, scripts, frames, images and challenge resources.
         guard context.isTopLevel else {
             return .allowInApp
@@ -84,12 +117,12 @@ struct GPTNavigationPolicy {
         }
 
         guard scheme == "https" else { return context.hasUserGesture ? .openExternally : .deny }
-        if isChatGPTHost(host) {
+        if isPlatformHost(host) {
             return .allowInApp
         }
 
         if isAuthenticationHost(host) {
-            if context.authenticationFlowActive || beganFromChatGPT(context.triggerURL) {
+            if context.authenticationFlowActive || beganFromPlatform(context.triggerURL) || (platform == .gemini && beganFromTrustedFlow(context.triggerURL)) {
                 return .allowInApp
             }
             return context.hasUserGesture ? .openExternally : .deny
@@ -99,7 +132,7 @@ struct GPTNavigationPolicy {
             return beganFromTrustedFlow(context.triggerURL) ? .allowInApp : .deny
         }
 
-        if isChatGPTAssetHost(host) {
+        if isPlatformAssetHost(host) {
             return beganFromTrustedFlow(context.triggerURL) ? .allowInApp : .deny
         }
 
@@ -125,15 +158,15 @@ struct GPTNavigationPolicy {
               let host = normalizedHost(url) else {
             return false
         }
-        return isChatGPTHost(host)
+        return isPlatformHost(host)
     }
 
-    private func beganFromChatGPT(_ triggerURL: URL?) -> Bool {
+    private func beganFromPlatform(_ triggerURL: URL?) -> Bool {
         guard let triggerURL,
               let host = normalizedHost(triggerURL) else {
             return false
         }
-        return isChatGPTHost(host)
+        return isPlatformHost(host)
     }
 
     private func beganFromTrustedFlow(_ triggerURL: URL?) -> Bool {
@@ -141,7 +174,7 @@ struct GPTNavigationPolicy {
               let host = normalizedHost(triggerURL) else {
             return false
         }
-        return isChatGPTHost(host) || isAuthenticationHost(host) || isChallengeHost(host)
+        return isPlatformHost(host) || isAuthenticationHost(host) || isChallengeHost(host)
     }
 
     private func normalizedHost(_ url: URL) -> String? {
@@ -152,20 +185,27 @@ struct GPTNavigationPolicy {
         return host
     }
 
-    private func isChatGPTHost(_ host: String) -> Bool {
-        Self.chatGPTHosts.contains(host) || host.hasSuffix(".chatgpt.com")
+    private func isPlatformHost(_ host: String) -> Bool {
+        if platform == .gemini { return host == "gemini.google.com" }
+        return Self.chatGPTHosts.contains(host) || host.hasSuffix(".chatgpt.com")
     }
 
     private func isAuthenticationHost(_ host: String) -> Bool {
-        Self.authenticationHosts.contains(host)
+        if platform == .gemini {
+            return ["accounts.google.com", "accounts.google.cn", "consent.google.com",
+                    "myaccount.google.com"].contains(host)
+        }
+        return Self.authenticationHosts.contains(host)
     }
 
     private func isChallengeHost(_ host: String) -> Bool {
-        Self.challengeHosts.contains(host)
+        if platform == .gemini { return host == "recaptcha.google.com" }
+        return Self.challengeHosts.contains(host)
     }
 
-    private func isChatGPTAssetHost(_ host: String) -> Bool {
-        Self.chatGPTAssetDomains.contains { domain in
+    private func isPlatformAssetHost(_ host: String) -> Bool {
+        if platform == .gemini { return host == "googleusercontent.com" || host.hasSuffix(".googleusercontent.com") }
+        return Self.chatGPTAssetDomains.contains { domain in
             host == domain || host.hasSuffix("." + domain)
         }
     }

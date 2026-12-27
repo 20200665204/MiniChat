@@ -5,21 +5,21 @@ import GeckoView
 enum GPTSitePermissionStore {
     private static let defaultsKey = "GPTSitePermissions"
 
-    static func decision(
+    static func decision(platform: ChatPlatform,
         for permission: ContentPermission.Permission,
         host: String
     ) -> Bool? {
         let values = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Bool]
-        return values?[key(for: permission, host: host)]
+        return values?[key(for: permission, host: platform == .gemini ? "gemini:" + host : host)]
     }
 
-    static func setDecision(
+    static func setDecision(platform: ChatPlatform,
         _ allowed: Bool,
         for permission: ContentPermission.Permission,
         host: String
     ) {
         var values = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Bool] ?? [:]
-        values[key(for: permission, host: host)] = allowed
+        values[key(for: permission, host: platform == .gemini ? "gemini:" + host : host)] = allowed
         UserDefaults.standard.set(values, forKey: defaultsKey)
     }
 

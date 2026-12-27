@@ -15,9 +15,14 @@ ff=$(git -C base ls-tree HEAD engine/firefox | awk '{print $3}')
 [[ "$ff" =~ ^[0-9a-f]{40}$ ]]
 git -C base rev-parse HEAD > base-commit
 echo "$ff" > firefox-commit
-unzip -q Reynard-TrollStore.tipa 'Payload/Reynard.app/Frameworks/GeckoView.framework/GeckoView' 'Payload/Reynard.app/Frameworks/GeckoView.framework/Info.plist'
+unzip -q Reynard-TrollStore.tipa 'Payload/Reynard.app/Frameworks/GeckoView.framework/*'
 frameworks="$PWD/Payload/Reynard.app/Frameworks"
 gv="$frameworks/GeckoView.framework"
+python3 "$root/containers.py" "$gv"
+codesign --force --sign - --preserve-metadata=identifier "$gv"
+codesign --verify --strict "$gv"
+mkdir -p context
+cp "$gv/GeckoView" "$gv/_CodeSignature/CodeResources" "$gv/Frameworks/chrome/geckoview/content/geckoview.js" context/
 mkdir -p "$gv/Headers" "$gv/Modules/GeckoView.swiftmodule"
 for file in widget/uikit/GeckoViewSwiftSupport.h toolkit/xre/IOSBootstrap.h widget/uikit/GeckoViewRuntimeSupport.h; do
   mkdir -p "$(dirname "$file")"
