@@ -30,13 +30,17 @@ private func makeInitialSession(_ configuration: GPTUserAgentConfiguration) -> G
 @MainActor
 final class GPTBrowserViewController: UIViewController {
     private let geckoView = GeckoView()
-    private let toolbar = UIToolbar()
+    private let shell: ChatShell
+    private var windowID = ""
+    private var revision = 0
+    private var refreshJob: DispatchWorkItem?
+    private var original = false
+    private var isChat: Bool { platform.chatPath(currentURL) != nil }
     private let progressView = UIProgressView(progressViewStyle: .bar)
     let platform: ChatPlatform
     var switchPlatform: ((ChatPlatform) -> Void)?
     private let policy: GPTNavigationPolicy
     private let userAgentPolicy: GPTUserAgentPolicy
-    private var wideToolbar: Bool?
     private var active = false
     private var didStart = false
     private var lastOrientation: UIInterfaceOrientation = .unknown
@@ -53,6 +57,7 @@ final class GPTBrowserViewController: UIViewController {
         let agent = GPTUserAgentPolicy(device: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
         let url = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome"))
         let initial = agent.configuration(for: url, geckoVersion: GeckoRuntime.version)
+        shell = ChatShell(platform: platform, device: agent.device)
         userAgentPolicy = agent
         activeUserAgentConfiguration = initial
         session = makeInitialSession(initial)
@@ -62,26 +67,18 @@ final class GPTBrowserViewController: UIViewController {
     required init?(coder: NSCoder) { fatalError("Programmatic only") }
     private var lastExternalOpen: (url: URL, date: Date)?
 
-    private lazy var backItem = UIBarButtonItem(
-        image: UIImage(systemName: "chevron.backward"),
-        style: .plain,
-        target: self,
-        action: #selector(goBack)
-    )
-
-    private lazy var downloadsItem = UIBarButtonItem(
-        image: UIImage(systemName: "arrow.down.circle"),
-        style: .plain,
-        target: self,
-        action: #selector(showDownloads)
-    )
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         configureLayout()
-        backItem.isEnabled = false
-        configureToolbar(wide: userAgentPolicy.device.usesWideToolbar(availableWidth: view.bounds.width))
+        shell.onSwitch = { [weak self] in self?.switchPlatform?($0) }
+        shell.onBack = { [weak self] in self?.goBack() }
+        shell.history.settings = { [weak self] in self?.showSettings() }
+        shell.history.newChat = { [weak self] in self?.newChat() }
+        shell.history.website = { [weak self] in self?.setOriginal(true, history: true) }
+        shell.history.refresh = { [weak self] in self?.requestPage() }
+        shell.history.select = { [weak self] in self?.openChat($0) }
+        shell.setChat(isChat)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(downloadsDidChange),
@@ -98,33 +95,30 @@ final class GPTBrowserViewController: UIViewController {
 
     private func configureLayout() {
         geckoView.translatesAutoresizingMaskIntoConstraints = false
-        toolbar.translatesAutoresizingMaskIntoConstraints = false
         progressView.translatesAutoresizingMaskIntoConstraints = false
-        toolbar.setContentHuggingPriority(.required, for: .vertical)
+        progressView.isHidden = true
         view.addSubview(geckoView)
-        view.addSubview(toolbar)
         view.addSubview(progressView)
-
-        let safe = view.safeAreaLayoutGuide
         geckoView.clipsToBounds = true
         view.keyboardLayoutGuide.followsUndockedKeyboard = false
-        userAgentPolicy.device.constrain(geckoView, inside: safe, toolbar: toolbar,
-                                         keyboard: view.keyboardLayoutGuide)
+        shell.install(in: view, page: geckoView)
         NSLayoutConstraint.activate([
             progressView.topAnchor.constraint(equalTo: geckoView.topAnchor),
             progressView.leadingAnchor.constraint(equalTo: geckoView.leadingAnchor),
-            progressView.trailingAnchor.constraint(equalTo: geckoView.trailingAnchor),
-            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            toolbar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            progressView.trailingAnchor.constraint(equalTo: geckoView.trailingAnchor)
         ])
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let frame = view.bounds.inset(by: view.safeAreaInsets)
+        let wasVisible = shell.showsHistory
+        shell.layout(width: frame.width, height: frame.height)
+        if !wasVisible && shell.showsHistory { scheduleRefresh() }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let width = view.safeAreaLayoutGuide.layoutFrame.width
-        let wide = userAgentPolicy.device.usesWideToolbar(availableWidth: width)
-        if wide != wideToolbar { configureToolbar(wide: wide) }
         syncViewport()
     }
 
@@ -160,32 +154,57 @@ final class GPTBrowserViewController: UIViewController {
         session.notifyScreenOrientationChanged(to: orientation)
     }
 
-    private func configureToolbar(wide: Bool) {
-        wideToolbar = wide
-        let flexible = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-        let settings = UIBarButtonItem(
-            image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(showSettings)
-        )
-        settings.accessibilityLabel = "登录与更新"
-        let selector = UISegmentedControl(items: ChatPlatform.allCases.map(\.title))
-        selector.selectedSegmentIndex = ChatPlatform.allCases.firstIndex(of: platform) ?? 0
-        selector.accessibilityLabel = "切换对话平台"
-        selector.addTarget(self, action: #selector(changePlatform(_:)), for: .valueChanged)
-        selector.widthAnchor.constraint(equalToConstant: wide ? 206 : 158).isActive = true
-        let switcher = UIBarButtonItem(customView: selector)
-        let reload = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reloadPage))
-        if wide {
-            toolbar.items = [backItem, reload, flexible, switcher, flexible, downloadsItem, settings]
-        } else {
-            toolbar.items = [backItem, flexible, switcher, flexible, settings]
+    private func newChat() {
+        shell.closeDrawer()
+        view.endEditing(true)
+        guard session.isOpen() else { configureSession(); return }
+        startWatchdog()
+        session.load(platform.startPage(from: currentURL).absoluteString)
+    }
+
+    private func openChat(_ url: URL) {
+        guard let safe = platform.threadURL(url, on: currentURL), session.isOpen() else { return }
+        shell.closeDrawer()
+        if safe != platform.threadURL(currentURL, on: currentURL) {
+            session.load(safe.absoluteString)
         }
     }
 
-    @objc private func changePlatform(_ sender: UISegmentedControl) {
-        let index = sender.selectedSegmentIndex
-        sender.selectedSegmentIndex = ChatPlatform.allCases.firstIndex(of: platform) ?? 0
-        guard ChatPlatform.allCases.indices.contains(index) else { return }
-        switchPlatform?(ChatPlatform.allCases[index])
+    private func setOriginal(_ value: Bool, history: Bool = false) {
+        original = value
+        shell.closeDrawer()
+        shell.setChat(!original && isChat)
+        requestPage(history: history)
+    }
+
+    private func scheduleRefresh() {
+        refreshJob?.cancel()
+        guard active, isChat, !original else { return }
+        let task = DispatchWorkItem { [weak self] in self?.requestPage() }
+        refreshJob = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: task)
+    }
+
+    // Query only the selected top-level browsing context. Never send page
+    // content to a service or store conversation names on disk.
+    private func requestPage(history: Bool = false) {
+        guard active, session.isOpen(), !windowID.isEmpty else { return }
+        revision += 1
+        let token = revision
+        let url = currentURL
+        let enabled = !original && isChat
+        let list = enabled && shell.showsHistory
+        let dispatcher = GeckoEventDispatcherWrapper.lookup(byName: "chat-" + windowID)
+        let message: [String: Any?] = ["enabled": enabled, "list": list, "history": history]
+        Task { [weak self] in
+            let response = try? await dispatcher.query(type: "MiniChat:Surface", message: message)
+            guard let self, self.active, token == self.revision, self.currentURL == url,
+                  list, let result = response as? String, let bytes = result.data(using: .utf8),
+                  let rows = try? JSONDecoder().decode([[String:String]].self, from: bytes)
+            else { return }
+            let links = self.platform.links(rows, on: url)
+            self.shell.history.update(links, current: self.platform.threadURL(url, on: url))
+        }
     }
 
     private func configureSession() {
@@ -198,7 +217,8 @@ final class GPTBrowserViewController: UIViewController {
         let initialURL = platform.initialURL(reachedChatHome: UserDefaults.standard.bool(forKey: "MiniChat.didReachHome"))
         currentURL = initialURL
         updateUserAgent(for: initialURL)
-        session.open(windowId: platform.windowID())
+        windowID = platform.windowID()
+        session.open(windowId: windowID)
         guard session.isOpen() else { showRecovery(); return }
         geckoView.session = session
         session.setActive(true)
@@ -232,13 +252,7 @@ final class GPTBrowserViewController: UIViewController {
     private func updateDownloadsItem() {
         let summary = downloadStore.summary()
         let highlighted = summary.activeCount > 0 || summary.hasUnviewedCompletedDownloads
-        downloadsItem.image = UIImage(
-            systemName: highlighted ? "arrow.down.circle.fill" : "arrow.down.circle"
-        )
-        downloadsItem.accessibilityLabel = "下载"
-        downloadsItem.accessibilityValue = summary.activeCount > 0
-            ? "\(summary.activeCount) 个下载进行中"
-            : "\(summary.items.count) 个下载"
+        shell.setDownloads(highlighted)
     }
 
     private var watch: DispatchWorkItem?
@@ -261,6 +275,10 @@ final class GPTBrowserViewController: UIViewController {
     func activate(_ active: Bool) {
         self.active = active
         if !active {
+            revision += 1
+            refreshJob?.cancel()
+            shell.closeDrawer()
+            shell.history.reset()
             viewIfLoaded?.endEditing(true)
             lastOrientation = .unknown
         }
@@ -272,6 +290,7 @@ final class GPTBrowserViewController: UIViewController {
             view.setNeedsLayout()
             view.layoutIfNeeded()
             syncViewport()
+            if isChat { requestPage(); scheduleRefresh() }
         }
     }
 
@@ -300,8 +319,23 @@ final class GPTBrowserViewController: UIViewController {
 
     @objc private func showSettings() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let alert = UIAlertController(title: "MiniChat " + version, message: currentURL.host ?? platform.title, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: platform.title + " 首页", style: .default) { [weak self] _ in self?.returnHome() })
+        shell.closeDrawer()
+        view.endEditing(true)
+        let alert = UIAlertController(title: "MiniChat " + version, message: currentURL.host ?? platform.title, preferredStyle: .actionSheet)
+        if let pop = alert.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX - 1, y: view.safeAreaInsets.top + 42, width: 2, height: 2)
+        }
+        if shell.canGoBack {
+            alert.addAction(UIAlertAction(title: "返回上一页", style: .default) { [weak self] _ in self?.goBack() })
+        }
+        if isChat {
+            alert.addAction(UIAlertAction(title: original ? "恢复 MiniChat 界面" : "网站原貌与模型选择", style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.setOriginal(!self.original)
+            })
+        }
+        alert.addAction(UIAlertAction(title: platform.title + " 新对话", style: .default) { [weak self] _ in self?.newChat() })
         alert.addAction(UIAlertAction(title: "登录 " + platform.title, style: .default) { [weak self] _ in
             guard let self else { return }
             guard self.session.isOpen() else { self.configureSession(); return }
@@ -399,7 +433,14 @@ final class GPTBrowserViewController: UIViewController {
 extension GPTBrowserViewController: NavigationDelegate {
     func onLocationChange(session: GeckoSession, url: String?, permissions: [ContentPermission]) {
         guard let url = url.flatMap(URL.init(string:)) else { return }
+        let previous = currentURL
         currentURL = url
+        if !isChat || platform.startPage(from: previous) != platform.startPage(from: url) {
+            shell.history.reset()
+        }
+        shell.setChat(isChat && !original)
+        requestPage()
+        scheduleRefresh()
         if platform == .chatGPT, url.host == "chatgpt.com", url.path.isEmpty || url.path == "/" || url.path.hasPrefix("/c/") {
             UserDefaults.standard.set(true, forKey: "MiniChat.didReachHome")
         }
@@ -410,7 +451,7 @@ extension GPTBrowserViewController: NavigationDelegate {
     }
 
     func onCanGoBack(session: GeckoSession, canGoBack: Bool) {
-        backItem.isEnabled = canGoBack
+        shell.canGoBack = canGoBack
     }
 
     func onLoadRequest(session: GeckoSession, request: LoadRequest) async -> AllowOrDeny {
@@ -466,6 +507,9 @@ extension GPTBrowserViewController: NavigationDelegate {
 
 extension GPTBrowserViewController: ProgressDelegate {
     func onPageStart(session: GeckoSession, url: String) {
+        revision += 1
+        refreshJob?.cancel()
+        shell.history.reset()
         if waitingForPaint { startWatchdog() }
         progressView.isHidden = false
         progressView.progress = 0.05
@@ -476,6 +520,7 @@ extension GPTBrowserViewController: ProgressDelegate {
     }
 
     func onPageStop(session: GeckoSession, success: Bool) {
+        if success { requestPage(); scheduleRefresh() }
         if !success && waitingForPaint { showRecovery() }
         progressView.setProgress(1, animated: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -554,12 +599,20 @@ extension GPTBrowserViewController: ContentDelegate {
         .resume
     }
 
+    func onTitleChange(session: GeckoSession, title: String) {
+        scheduleRefresh()
+    }
+
     func onCrash(session: GeckoSession) {
+        shell.history.reset()
+        revision += 1
         session.close()
         showRecovery()
     }
     func onKill(session: GeckoSession) { onCrash(session: session) }
     func onFirstContentfulPaint(session: GeckoSession) {
+        requestPage()
+        scheduleRefresh()
         waitingForPaint = false
         watch?.cancel()
         retry.isHidden = true

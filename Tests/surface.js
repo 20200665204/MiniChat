@@ -1,0 +1,74 @@
+// Test the packed, signed-resource inputs without user data or external APIs.
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const [chrome,actor]=process.argv.slice(2).map(x=>fs.readFileSync(x,"utf8"));
+assert(chrome.includes("installMiniChatPanel(window, browser, EventDispatcher)"));
+assert(actor.includes("return miniChatSurface(this, message.data)"));
+const ctx=vm.createContext({});
+vm.runInContext(chrome.slice(chrome.indexOf("function installMiniChatPanel(")),ctx);
+vm.runInContext(actor.slice(actor.indexOf("const miniStyles =")),ctx);
+function example(provider,pathname) {
+  const gem=provider==="gemini";
+  const origin=gem?"https://gemini.google.com":"https://chatgpt.com";
+  const path=gem?"/u/1/app/abcd":"/c/test-1";
+  const state={loaded:0,clicked:0,composer:true,password:false};
+  const link=(p,o=origin)=>({localName:"a",closest(){return false},origin:o,pathname:p,textContent:"  茶叶   做法  ",querySelector(){return null}});
+  const sidebar={closest(){return false},querySelectorAll(){
+    return [{localName:"h2",textContent:"Today"},link(path),link(path),link(path,origin+".evil.org"),
+      link("/u/2/app/x"),link("/auth/login"),link("/app/wrong"),link("/c/../evil")];
+  }};
+  const button={getAttribute(){return "false"},getClientRects(){return [1]},click(){state.clicked++}};
+  const document={location:{origin,pathname:pathname||path},
+    querySelector(s){return s.startsWith("button") ? button : s.includes("password") ? state.password : state.composer},
+    querySelectorAll(){return [sidebar]}};
+  const win={document,windowUtils:{USER_SHEET:1,
+    loadSheetUsingURIString(uri){assert(decodeURIComponent(uri).includes(gem?"rich-textarea":"#prompt-textarea"));state.loaded++},
+    removeSheetUsingURIString(){state.loaded--}}};
+  win.top=win;
+  const child={contentWindow:win};
+  const query=(o={})=>ctx.miniChatSurface(child,{provider,enabled:true,list:true,...o});
+  return {query,state,origin,path,win,document};
+}
+for (const provider of ["gemini","chatGPT"]) {
+  const {query,state,origin,path,win,document}=example(provider);
+  assert.equal(query().length,1);
+  assert.equal(query()[0].url,origin+path);
+  assert.equal(query()[0].title,"茶叶 做法");
+  assert.equal(query()[0].section,"今天");
+  assert.equal(query({list:false}).length,0);
+  assert.equal(state.loaded,1);
+  assert.equal(state.clicked,0);
+  query({enabled:false,history:true});
+  assert.equal(state.clicked,1);
+  assert.equal(state.loaded,0);
+  state.composer=false; assert.equal(query().length,0);
+  state.composer=true; state.password=true; assert.equal(query().length,0);
+  state.password=false; query(); document.location.pathname="/auth/login";
+  assert.equal(query().length,0); assert.equal(state.loaded,0);
+  document.location.pathname=path; win.top={}; assert.equal(query().length,0);
+  win.top=win; document.location.origin=origin+".evil.org"; assert.equal(query().length,0);
+  assert.equal(state.loaded,0);
+}
+(async()=>{
+  let handler,unload,request;
+  const name="MiniChatGemini-"+"a".repeat(32);
+  const host={name,addEventListener(t,f){unload=f}};
+  const dispatchers={byName(id){
+    assert.equal(id,"chat-"+name);
+    return {registerListener(l){handler=l},unregisterListener(){handler=null}};
+  }};
+  const browser={browsingContext:{currentWindowGlobal:{getActor(){return {
+    async sendQuery(event,opts){request=opts;return [{title:"OK"}]}
+  }}}}};
+  ctx.installMiniChatPanel({...host,name:"foreign"},browser,dispatchers);
+  assert.equal(handler,undefined);
+  ctx.installMiniChatPanel(host,browser,dispatchers);
+  const run=()=>new Promise(resolve=>handler.onEvent("MiniChat:Surface",{enabled:true,list:true},{onSuccess:resolve}));
+  assert.equal(JSON.parse(await run())[0].title,"OK");
+  assert.equal(request.provider,"gemini");
+  const stale=run(); browser.browsingContext.currentWindowGlobal=null;
+  assert.equal(await stale,"[]");
+  unload(); assert.equal(handler,null);
+  console.log("PASS: isolated named panel, page change, sidebar labels, user sheet restoration, login and iframe exclusions");
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -67,3 +67,27 @@ for device in [ChatDevice.phone, .tablet] {
 }
 print("PASS: ChatGPT and Gemini keep the device profile across Google authentication")
 MainActor.assumeIsolated { testChatLayout() }
+
+let profile = URL(string: "https://gemini.google.com/u/1/app/thread1")!
+precondition(ChatPlatform.gemini.startPage(from: profile).absoluteString == "https://gemini.google.com/u/1/app")
+let rows = [
+    ["url":"https://gemini.google.com/u/1/app/abcd?token=private", "title":"  新对话  ", "section":"今天"],
+    ["url":"https://gemini.google.com/u/1/app/abcd", "title":"重复"],
+    ["url":"https://gemini.google.com/u/2/app/other", "title":"其他账号"],
+    ["url":"https://gemini.google.com/app/other", "title":"默认账号"],
+    ["url":"https://accounts.google.com/signin", "title":"登录"],
+    ["url":"https://gemini.google.com.fake.org/app/bad", "title":"伪造"],
+    ["url":"https://chatgpt.com/c/normal-1#message", "title":"白茶"],
+    ["url":"https://chatgpt.com/g/g-id/c/normal-2", "title":"绿茶"],
+    ["url":"https://chatgpt.com/auth/login", "title":"登录"],
+    ["url":"https://chatgpt.com/c/%2Foutside", "title":"斜线"],
+    ["url":"https://evil@chatgpt.com/c/fake", "title":"用户名"],
+    ["url":"javascript:alert(0)", "title":"脚本"]
+]
+let list = ChatPlatform.gemini.links(rows, on: profile)
+precondition(list.count == 1 && list[0].title == "新对话" && list[0].section == "今天")
+precondition(list[0].url.absoluteString == "https://gemini.google.com/u/1/app/abcd")
+let chats = ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.homeURL)
+precondition(chats.map(\.title) == ["白茶","绿茶"] && chats[0].url.fragment == nil)
+precondition(ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.loginURL).isEmpty)
+print("PASS: conversation scope, pinned provider, profile routes and untrusted links")

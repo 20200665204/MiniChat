@@ -12,22 +12,31 @@ typealias ChatGuide = UILayoutGuide
 enum ChatDevice {
     case phone, tablet
 
-    // Keep a rotated phone below the 600-point tablet breakpoint, without
-    // zooming the document or letting the keyboard affect the horizontal axis.
+    func canPin(width: CGFloat) -> Bool { self == .tablet && width >= 900 }
+
+    func sidebarWidth(_ width: CGFloat) -> CGFloat {
+        if canPin(width: width) { return min(320, max(254, (width * 0.26).rounded())) }
+        return min(322, max(0, (width * 0.85).rounded()))
+    }
+
+    // The column is inset on the leading edge only for a pinned sidebar.
+    // A drawer overlays the page without changing its viewport.
     @MainActor
-    func constrain(_ page: ChatView, inside safe: ChatGuide,
-                   toolbar: ChatView, keyboard: ChatGuide) {
-        let fill = page.widthAnchor.constraint(equalTo: safe.widthAnchor)
-        let rest = page.bottomAnchor.constraint(equalTo: toolbar.topAnchor)
+    func constrain(_ page: ChatView, inside column: ChatGuide,
+                   header: ChatView, keyboard: ChatGuide) {
+        let fill = page.widthAnchor.constraint(equalTo: column.widthAnchor)
+        let rest = page.bottomAnchor.constraint(equalTo: column.bottomAnchor)
         fill.priority = .defaultHigh
-        // Yield before UIKit stretches the toolbar to fill the keyboard area.
-        rest.priority = .init(rawValue: 249)
+        rest.priority = .defaultHigh
         var constraints = [
-            page.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            page.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor),
+            header.topAnchor.constraint(equalTo: column.topAnchor),
+            header.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            page.centerXAnchor.constraint(equalTo: column.centerXAnchor),
+            page.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
             fill,
-            page.topAnchor.constraint(equalTo: safe.topAnchor),
-            page.bottomAnchor.constraint(lessThanOrEqualTo: toolbar.topAnchor),
+            page.topAnchor.constraint(equalTo: header.bottomAnchor),
+            page.bottomAnchor.constraint(lessThanOrEqualTo: column.bottomAnchor),
             page.bottomAnchor.constraint(lessThanOrEqualTo: keyboard.topAnchor),
             rest
         ]
@@ -35,9 +44,5 @@ enum ChatDevice {
             constraints.append(page.widthAnchor.constraint(lessThanOrEqualToConstant: 599))
         }
         NSLayoutConstraint.activate(constraints)
-    }
-
-    func usesWideToolbar(availableWidth: CGFloat) -> Bool {
-        self == .tablet && availableWidth >= 520
     }
 }

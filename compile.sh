@@ -22,7 +22,7 @@ python3 "$root/containers.py" "$gv"
 codesign --force --sign - --preserve-metadata=identifier "$gv"
 codesign --verify --strict "$gv"
 mkdir -p context
-cp "$gv/GeckoView" "$gv/_CodeSignature/CodeResources" "$gv/Frameworks/chrome/geckoview/content/geckoview.js" context/
+cp "$gv/GeckoView" "$gv/_CodeSignature/CodeResources" "$gv/Frameworks/chrome/geckoview/content/geckoview.js" "$gv/Frameworks/actors/GeckoViewContentChild.sys.mjs" context/
 mkdir -p "$gv/Headers" "$gv/Modules/GeckoView.swiftmodule"
 for file in widget/uikit/GeckoViewSwiftSupport.h toolkit/xre/IOSBootstrap.h widget/uikit/GeckoViewRuntimeSupport.h; do
   mkdir -p "$(dirname "$file")"
@@ -36,7 +36,7 @@ cp base/browser/{GeckoView/Runtime/GeckoRuntimeBridge.h,GeckoView/Support/WebReq
 sed '/TSUtils.h/d' base/browser/GeckoView/View/GeckoView.h > "$gv/Headers/GeckoView.h"
 echo 'framework module GeckoView { umbrella header "GeckoView.h" export * module * { export * } }' > "$gv/Modules/module.modulemap"
 xcodebuild -version
-xcrun swiftc "$root"/Client/{GPTNavigationPolicy,GPTUserAgentPolicy,ChatLayout}.swift "$root"/Tests/{LayoutTests,main}.swift -o test-navigation
+xcrun swiftc "$root"/Client/{GPTNavigationPolicy,GPTUserAgentPolicy,ChatLayout,ChatRoutes}.swift "$root"/Tests/{LayoutTests,main}.swift -o test-navigation
 ./test-navigation
 FLAGS=(-sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -swift-version 5 -F "$frameworks" -target arm64-apple-ios13.0)
 xcrun swiftc "${FLAGS[@]}" -parse-as-library -module-name GeckoView -import-underlying-module -emit-module -emit-module-path "$gv/Modules/GeckoView.swiftmodule/arm64-apple-ios.swiftmodule" $(find base/browser/GeckoView -name '*.swift') >module.log 2>&1 || { grep -A5 'error:' module.log | head -120; exit 1; }
