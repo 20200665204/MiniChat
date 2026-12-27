@@ -4,12 +4,12 @@
 
 适用于 TrollStore 的非官方 ChatGPT 和 Gemini 网页客户端。通过 [Reynard](https://github.com/minh-ton/reynard-browser) 和 Gecko 直接连接 [ChatGPT](https://chatgpt.com/) 和 [Gemini](https://gemini.google.com/app)。本项目与 OpenAI、Google、Mozilla 和 Reynard 作者没有隶属关系。图标中的标志用于说明支持的平台，相关商标归各自权利人所有。
 
-[下载 MiniChat.tipa](https://github.com/20200665204/MiniChat/releases/latest/download/MiniChat.tipa) · [下载 MiniChat.ipa](https://github.com/20200665204/MiniChat/releases/latest/download/MiniChat.ipa) · [版本和 SHA-256](https://github.com/20200665204/MiniChat/releases/latest) · [构建状态](https://github.com/20200665204/MiniChat/actions)
+[下载 MiniChat.tipa](https://github.com/20200665204/MiniChat/releases/latest/download/MiniChat.tipa) · [版本和 SHA-256](https://github.com/20200665204/MiniChat/releases/latest) · [构建状态](https://github.com/20200665204/MiniChat/actions)
 
 ### 安装与使用
 
 - 面向 iPhone 13 mini（iOS 15.6.1）和 iPad mini 6（iPadOS 16.6）。这是实验构建，尚未完成这两款设备的真机验证。
-- **0.26.104 起**，两个下载包内容相同，用 TrollStore 任选一个覆盖安装。iPad 使用平板标识和窗口可用宽度，横屏为侧栏留出空间，竖屏可在网页内收起侧栏。侧栏是否默认展开由网站和账户设置决定。iPhone 横竖屏都使用手机标识，页面在安全区域内居中，最宽 599 点。保留默认缩放与网站自身的响应式布局。
+- **0.26.104 起**，iPad 使用平板标识和窗口可用宽度，横屏为侧栏留出空间，竖屏可在网页内收起侧栏。侧栏是否默认展开由网站和账户设置决定。iPhone 横竖屏都使用手机标识，页面在安全区域内居中，最宽 599 点。保留默认缩放与网站自身的响应式布局。
 - 停靠键盘弹出时缩短网页可见高度，收起时恢复。iPad 浮动键盘不会推动整个页面，挡住输入框时可拖动键盘。切换平台和恢复前台时重新同步布局和方向。
 - 用 TrollStore 打开 `MiniChat.tipa`。独立应用 ID 为 `io.github.minichat.focus`。无需删除官方 ChatGPT 或 Reynard。首次使用需登录网页版。
 - **0.26.103 起**，先在多任务界面关闭旧版，用 TrollStore 覆盖安装。不要卸载旧版。首次默认打开 ChatGPT，原有 ChatGPT 网站数据继续沿用。

@@ -56,7 +56,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MiniChat
-          path: dist/
+          path: |
+            dist/MiniChat.tipa
+            dist/updatefeed.json
+            dist/SHA256SUMS.txt
+            dist/base-commit
+            dist/firefox-commit
           retention-days: 5
   publish:
     needs: [check, build]
@@ -79,4 +84,4 @@ jobs:
           base=$(cat base-commit)
           ff=$(cat firefox-commit)
           [[ "$base" =~ ^[0-9a-f]{40}$ && "$ff" =~ ^[0-9a-f]{40}$ ]]
-          gh release create "v$version" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MiniChat $version · 测试版" --notes "$info 自动构建，已做代码和安装包检查，仍需真机验证。MiniChat.tipa 和 MiniChat.ipa 内容相同，使用 TrollStore 安装其中一个即可。源码和许可见仓库 README。[Reynard](https://github.com/minh-ton/reynard-browser/tree/$base) · [Firefox](https://github.com/mozilla-firefox/firefox/tree/$ff)" MiniChat.tipa MiniChat.ipa updatefeed.json SHA256SUMS.txt
+          gh release create "v$version" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MiniChat $version · 测试版" --notes "$info 自动构建，已做代码和安装包检查，仍需真机验证。请用 TrollStore 安装 MiniChat.tipa。源码和许可见仓库 README。[Reynard](https://github.com/minh-ton/reynard-browser/tree/$base) · [Firefox](https://github.com/mozilla-firefox/firefox/tree/$ff)" MiniChat.tipa updatefeed.json SHA256SUMS.txt

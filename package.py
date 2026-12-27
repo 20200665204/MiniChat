@@ -160,8 +160,7 @@ def pack(tag,digest):
         value=(CACHE/key).read_text().strip()
         require(re.fullmatch('[0-9a-f]{40}',value),'Invalid source revision')
         (OUT/key).write_text(value,encoding='ascii')
-    shutil.copyfile(appFile,OUT/'MiniChat.ipa')
-    (OUT/'SHA256SUMS.txt').write_text(''.join(row['sha256']+'  '+name+'\n' for name in ('MiniChat.tipa','MiniChat.ipa')),encoding='ascii',newline='\n')
+    (OUT/'SHA256SUMS.txt').write_text(f"{row['sha256']}  {appFile.name}\n",encoding='ascii',newline='\n')
     print(json.dumps(row))
 if __name__=='__main__':
     pack(*(fetch() if '--latest' in sys.argv else INITIAL))

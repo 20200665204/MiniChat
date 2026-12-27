@@ -29,7 +29,8 @@ def verify():
     row=feed['apps'][0]['trollstore'][0]
     file=OUT/'MiniChat.tipa'
     require(file.stat().st_size==row['size'] and sha(file)==row['sha256'],'Archive mismatch')
-    require(sha(OUT/'MiniChat.ipa')==row['sha256'],'IPA and TIPA differ')
+    require((OUT/'SHA256SUMS.txt').read_text(encoding='ascii').splitlines()==[f"{row['sha256']}  {file.name}"],
+            'Expected a single checksum for MiniChat.tipa')
     require(row['downloadURL']==f"https://github.com/{REPO}/releases/download/v{row['version']}/MiniChat.tipa",'URL mismatch')
     with zipfile.ZipFile(file) as z, zipfile.ZipFile('Reynard-TrollStore.tipa') as src:
         require(z.testzip() is None,'ZIP CRC failed')
@@ -51,7 +52,7 @@ def verify():
             require(data==expected,'Icon mismatch: '+filename)
             with Image.open(BytesIO(data)) as icon:
                 require(icon.mode=='RGB' and icon.size==(ICON_SIZES[filename],)*2,'Incorrect icon dimensions')
-        print('PASS: phone and tablet icon sizes, identical IPA and TIPA')
+        print('PASS: phone and tablet icon sizes, TIPA checksum')
         pages=0
         for name in ['Reynard',HELP+'Reynard Helper','Frameworks/MiniChat.dylib']:
             require(z.getinfo(APP+name).external_attr>>16 & 0o111,'Not executable')
