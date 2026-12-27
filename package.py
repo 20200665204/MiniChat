@@ -19,8 +19,10 @@ OUT=Path('dist')
 APP='Payload/Reynard.app/'
 HELP='PlugIns/Reynard Helper.appex/'
 GECKO='Frameworks/GeckoView.framework/Frameworks/application.ini'
-SHELL='1.4.1'
-BUILD_REVISION=6
+META=json.loads((Path(__file__).resolve().parent/'version.json').read_text(encoding='utf-8'))
+SHELL=META['shell']
+BUILD_REVISION=int(META['buildRevision'])
+RELEASE_NOTES=META['localizedDescription']
 LIB='@executable_path/Frameworks/MiniChat.dylib'
 LLVM=Path(os.environ.get('LLVM_PATH',r'C:\Program Files\LLVM\bin'))
 INITIAL=('0.26.1','e0cc40bb53c9a7a5ccafa077f2df5a0f7fc8a0717134eab2ad507bcd7845f5ac')
@@ -50,8 +52,9 @@ def fetch():
 # method name then lives in GeckoView, while the caller is in MiniChat.
 def check_layout_support(data):
     for marker in (b'ChatDevice', b'keyboardLayoutGuide', b'setFollowsUndockedKeyboard:', b'syncOrientation',
-                   b'SurfaceCallback', b'MiniChat.geminiProfileHome',
-                   b'ChatShell', b'HistorySidebar', b'MiniChat:Surface', b'setShowsMenuAsPrimaryAction:'):
+                   b'SurfaceCallback', b'MiniChat.geminiProfileHome', b'MiniChat.skippedUpdateVersion',
+                   b'didReceiveMemoryWarning', b'ChatShell', b'HistorySidebar', b'MiniChat:Surface',
+                   b'setShowsMenuAsPrimaryAction:'):
         require(marker in data,'Recompile the device-aware client, missing '+marker.decode())
 
 def prepare_ui(tag):
@@ -90,6 +93,7 @@ def signed(z, sub, name, identifier):
     xml=path.with_suffix('.plist')
     xml.write_bytes(plistlib.dumps(ent))
     if not sub:
+        # In-place Mach-O string patch: FEED and ORIGINAL must keep identical byte length (80 bytes).
         require(len(ORIGINAL)==len(FEED) and binary.count(ORIGINAL.encode())==1,'Updater needs review')
         binary=binary.replace(ORIGINAL.encode(),FEED.encode())
         app=lief.parse(binary)
@@ -155,7 +159,7 @@ def pack(tag,digest):
     row=dict(version=version,date=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              minOSVersion='15.0',size=appFile.stat().st_size,sha256=sha(appFile),upstreamSHA256=digest,
              downloadURL=f'https://github.com/{REPO}/releases/download/v{version}/MiniChat.tipa',
-             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. 启动时优先沿用网站登录状态。侧栏等待历史加载并自动重试，仍未读到时显示网站历史入口。延后更新检查。请用 TrollStore 覆盖安装。')
+             localizedDescription=f'MiniChat {SHELL} · Reynard {tag} · Gecko {gecko}. {RELEASE_NOTES} 请用 TrollStore 覆盖安装。')
     feed=dict(apps=[dict(name='MiniChat',bundleIdentifier=BUNDLE,trollstore=[row],versions=[],jailbroken=[])])
     (OUT/'updatefeed.json').write_text(json.dumps(feed,indent=2,ensure_ascii=False),encoding='utf-8')
     for key in ['base-commit','firefox-commit']:

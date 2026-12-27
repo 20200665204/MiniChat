@@ -62,7 +62,6 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
         table.refreshControl = UIRefreshControl()
         table.refreshControl?.addAction(UIAction { [weak self] _ in
             self?.refresh?()
-            self?.table.refreshControl?.endRefreshing()
         }, for: .valueChanged)
         empty.font = .preferredFont(forTextStyle: .subheadline)
         empty.textAlignment = .center
@@ -113,6 +112,7 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
     @objc private func dismissPanel() { toggle?() }
 
     func update(_ links: [ChatLink], current: URL?) {
+        endRefreshing()
         guard items != links || self.current != current else { return }
         items = links
         self.current = current
@@ -120,12 +120,24 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
     }
 
     func showStatus(_ message: String) {
+        endRefreshing()
         guard items.isEmpty, status != message else { return }
         status = message
         filter()
     }
 
+    func endRefreshing() {
+        if table.refreshControl?.isRefreshing == true {
+            table.refreshControl?.endRefreshing()
+        }
+    }
+
+    func setPrivacyRedacted(_ redacted: Bool) {
+        table.isHidden = redacted
+    }
+
     func reset() {
+        endRefreshing()
         status = "正在同步网站历史…"
         search.text = nil
         items = []

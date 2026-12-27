@@ -33,9 +33,41 @@ struct GPTDownloadSummary: Equatable {
     let hasUnviewedCompletedDownloads: Bool
 }
 
+private final class DownloadCancellationRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelledPaths = Set<String>()
+
+    func markCancelled(_ path: String) {
+        lock.lock()
+        cancelledPaths.insert(path)
+        lock.unlock()
+    }
+
+    func clear(_ path: String) {
+        lock.lock()
+        cancelledPaths.remove(path)
+        lock.unlock()
+    }
+
+    func contains(_ path: String) -> Bool {
+        lock.lock()
+        let result = cancelledPaths.contains(path)
+        lock.unlock()
+        return result
+    }
+
+    func takeCancelled(_ path: String) -> Bool {
+        lock.lock()
+        let removed = cancelledPaths.remove(path) != nil
+        lock.unlock()
+        return removed
+    }
+}
+
 @MainActor
 final class GPTDownloadStore {
     static let shared = GPTDownloadStore()
+    nonisolated private let cancellations = DownloadCancellationRegistry()
 
     private struct Record: Codable {
         let id: UUID
@@ -129,6 +161,7 @@ final class GPTDownloadStore {
     @discardableResult
     func begin(_ response: ExternalResponseInfo) -> Bool {
         if activeDownloads[response.localFilePath] != nil { return true }
+        cancellations.clear(response.localFilePath)
 
         let fileName = uniqueFileName(
             suggestedName: response.filename,
@@ -164,14 +197,19 @@ final class GPTDownloadStore {
         return true
     }
 
+    nonisolated func isCancelled(localFilePath: String) -> Bool {
+        cancellations.contains(localFilePath)
+    }
+
     func complete(localFilePath: String, succeeded: Bool) {
+        let wasCancelled = cancellations.takeCancelled(localFilePath)
         guard let active = activeDownloads.removeValue(forKey: localFilePath) else {
             try? fileManager.removeItem(at: URL(fileURLWithPath: localFilePath))
             return
         }
 
         let temporaryURL = URL(fileURLWithPath: localFilePath)
-        guard succeeded, importFile(from: temporaryURL, to: active.destinationURL) else {
+        guard !wasCancelled, succeeded, importFile(from: temporaryURL, to: active.destinationURL) else {
             try? fileManager.removeItem(at: temporaryURL)
             notifyChange()
             return
@@ -204,6 +242,7 @@ final class GPTDownloadStore {
 
     func remove(id: UUID) {
         if let active = activeDownloads.first(where: { $0.value.id == id }) {
+            cancellations.markCancelled(active.key)
             activeDownloads.removeValue(forKey: active.key)
             try? fileManager.removeItem(at: URL(fileURLWithPath: active.key))
             notifyChange()

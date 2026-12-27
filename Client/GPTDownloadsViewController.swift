@@ -60,12 +60,21 @@ final class GPTDownloadsViewController: UITableViewController {
         items.count
     }
 
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
     override func tableView(
         _ tableView: UITableView,
         cellForRowAt indexPath: IndexPath
     ) -> UITableViewCell {
         let item = items[indexPath.row]
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let cell = tableView.dequeueReusableCell(withIdentifier: "download")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "download")
         cell.textLabel?.text = item.fileName
         cell.textLabel?.lineBreakMode = .byTruncatingMiddle
         cell.imageView?.image = UIImage(systemName: iconName(for: item))
@@ -75,13 +84,16 @@ final class GPTDownloadsViewController: UITableViewController {
         case .downloading:
             let progressText = item.progress.map { "\(Int($0 * 100))%" } ?? "下载中"
             cell.detailTextLabel?.text = "\(progressText) · \(byteCount(item.downloadedBytes))"
-            let spinner = UIActivityIndicatorView(style: .medium)
+            let spinner = (cell.accessoryView as? UIActivityIndicatorView) ?? UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
             cell.accessoryView = spinner
+            cell.accessoryType = .none
             cell.selectionStyle = .none
         case .completed:
             cell.detailTextLabel?.text = "\(byteCount(item.downloadedBytes)) · \(dateText(item.addedAt))"
+            cell.accessoryView = nil
             cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .default
         }
         return cell
     }
@@ -127,7 +139,7 @@ final class GPTDownloadsViewController: UITableViewController {
     @objc private func clearCompleted() {
         let alert = UIAlertController(
             title: "删除所有已完成的下载？",
-            message: "文件会从 GPT 的下载目录中永久删除。",
+            message: "文件会从 MiniChat 的下载目录中永久删除。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -156,10 +168,6 @@ final class GPTDownloadsViewController: UITableViewController {
     }
 
     private func dateText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateStyle = .short
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        Self.dateFormatter.string(from: date)
     }
 }

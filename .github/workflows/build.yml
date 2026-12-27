@@ -12,6 +12,10 @@ jobs:
     outputs:
       needed: ${{ steps.check.outputs.needed }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: version.json
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -20,11 +24,12 @@ jobs:
           next=$(gh release view -R minh-ton/reynard-browser --json tagName -q .tagName)
           current=$(gh release list -R "$GITHUB_REPOSITORY" --limit 1 --exclude-drafts --json tagName -q '.[0].tagName')
           python - "$next" "$current" >> "$GITHUB_OUTPUT" <<'PY'
-          import sys,re
+          import json,sys,re
           tag,current=sys.argv[1:]
           if not re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}',tag): raise ValueError(tag)
+          revision=int(json.load(open('version.json',encoding='utf-8'))['buildRevision'])
           a,b,c=map(int,tag.split('.'))
-          needed=not current or (a,b,c*100+6)>tuple(map(int,current.lstrip('v').split('.')))
+          needed=not current or (a,b,c*100+revision)>tuple(map(int,current.lstrip('v').split('.')))
           print('needed='+str(needed).lower())
           PY
   native:

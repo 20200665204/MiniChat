@@ -9,15 +9,23 @@ final class PlatformHost: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        GPTFilePicker.cleanupStaleUploads()
         select(ChatPlatform.restored())
         MiniUpdates.check(from: self)
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        for (platform, controller) in pages where platform != selected {
+            controller.suspendForMemoryPressure()
+        }
     }
 
     private func select(_ platform: ChatPlatform) {
         guard selected != platform, presentedViewController == nil else { return }
         if let old = selected.flatMap({ pages[$0] }) {
             guard old.presentedViewController == nil else { return }
-            old.activate(false)
+            old.activate(false, clearHistory: true)
             old.view.isHidden = true
             old.view.accessibilityElementsHidden = true
         }

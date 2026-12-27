@@ -4,8 +4,13 @@
 const miniStyles = {
   chatGPT: `
     :root { --sidebar-width: 0px !important; --sidebar-rail-width: 0px !important; --header-height: 0px !important }
-    #stage-sidebar-tiny-bar, #stage-sidebar, #page-header, header[data-testid="page-header"],
+    #stage-sidebar-tiny-bar, #page-header, header[data-testid="page-header"],
     [data-testid="create-new-chat-button"], [data-testid="open-sidebar-button"] { display:none !important }
+    #stage-sidebar {
+      position:fixed !important; top:0 !important; left:0 !important; width:260px !important; height:100vh !important;
+      opacity:0 !important; visibility:hidden !important; pointer-events:none !important; z-index:-1 !important;
+      clip-path:inset(100%) !important
+    }
     main, #thread-bottom-container { min-width:0 !important }
     #thread-bottom-container, #thread-bottom-container form { max-width:100% !important }
     form:has(#prompt-textarea) { margin-inline:auto !important; width:100% !important; max-width:760px !important }
@@ -21,10 +26,15 @@ const miniStyles = {
     [data-message-author-role] pre { overflow-x:auto !important }
   `,
   gemini: `
-    :is(bard-sidenav, side-navigation-v2, mat-sidenav, mat-drawer.mat-drawer-side,
-        top-bar-actions, bard-header, .bard-sidenav-container > .sidenav):not(:has(rich-textarea, textarea)),
+    :is(top-bar-actions, bard-header):not(:has(rich-textarea, textarea)),
     .top-bar:has([data-test-id="bard-mode-menu-button"]), .top-bar:has(model-selector),
     button[data-test-id="side-nav-menu-button"] { display:none !important }
+    :is(bard-sidenav, side-navigation-v2, mat-sidenav, mat-drawer.mat-drawer-side,
+        .bard-sidenav-container > .sidenav):not(:has(rich-textarea, textarea)) {
+      position:fixed !important; top:0 !important; left:0 !important; width:260px !important; height:100vh !important;
+      opacity:0 !important; visibility:hidden !important; pointer-events:none !important; z-index:-1 !important;
+      clip-path:inset(100%) !important
+    }
     mat-sidenav-content, mat-drawer-content, .mat-drawer-content {
       margin-inline:0 !important; width:100% !important; min-width:0 !important
     }
@@ -54,9 +64,10 @@ function miniChatSurface(actor, options) {
   const match = gem
     ? loc.origin === "https://gemini.google.com" && /^\/(?:u\/\d+\/)?app(?:\/[\w-]+)?\/?$/.test(loc.pathname)
     : options.provider === "chatGPT" && loc.origin === "https://chatgpt.com" &&
-      /^\/(?:c\/[\w-]+|g\/[\w-]+(?:\/c\/[\w-]+)?)?\/?$/.test(loc.pathname);
+      /^\/(?:c\/[\w-]+|g\/[\w-]+(?:\/(?:c\/[\w-]+|project))?)?\/?$/.test(loc.pathname);
   // A late reply must not open a menu or collect results for another session.
-  if (match && options.path !== loc.pathname) return result("waiting");
+  const normPath = p => typeof p === "string" ? (p.length > 1 ? p.replace(/\/+$/, "") : p) : "";
+  if (match && normPath(options.path) !== normPath(loc.pathname)) return result("waiting");
   const excluded = 'article, [data-message-author-role], message-content, user-query';
   const visible = el => el && !el.closest(excluded) && el.getClientRects().length > 0;
   const signedOut = match && (doc.querySelector('input[type="password"]') ||
@@ -97,8 +108,19 @@ function miniChatSurface(actor, options) {
   }
   if (!options.list) return result(ready ? "ready" : "waiting");
   // A provider can render its history before mounting the composer.
-  const sectionNames = new Map([["今天","今天"],["today","今天"],["昨天","昨天"],["yesterday","昨天"],
-    ["近 7 天","近 7 天"],["previous 7 days","近 7 天"],["近 30 天","近 30 天"],["previous 30 days","近 30 天"]]);
+  const sectionNames = new Map([
+    ["置顶","置顶"],["已置顶","置顶"],["pinned","置顶"],
+    ["今天","今天"],["today","今天"],["昨天","昨天"],["yesterday","昨天"],
+    ["近 7 天","近 7 天"],["previous 7 days","近 7 天"],["近 30 天","近 30 天"],["previous 30 days","近 30 天"],
+    ["最近","最近对话"],["最近对话","最近对话"],["recent","最近对话"],["chats","最近对话"],["对话","最近对话"]
+  ]);
+  const monthSection = text => {
+    if (/^\d{4}\s*年\s*\d{1,2}\s*月$/.test(text)) return text;
+    if (/^(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?$/i.test(text)) {
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+    return "";
+  };
   const seen = new Set();
   const rows = [];
   for (const sidebar of doc.querySelectorAll(selector)) {
@@ -106,7 +128,8 @@ function miniChatSurface(actor, options) {
     let section = "";
     for (const el of sidebar.querySelectorAll('h2, h3, [role="heading"], a[href]')) {
       if (el.localName !== "a") {
-        section = sectionNames.get(el.textContent.trim().toLowerCase()) || "";
+        const heading = el.textContent.trim();
+        section = sectionNames.get(heading.toLowerCase()) || monthSection(heading);
         continue;
       }
       if (el.closest('article, [data-message-author-role], message-content, user-query')) continue;

@@ -23,6 +23,16 @@ enum GPTSitePermissionStore {
         UserDefaults.standard.set(values, forKey: defaultsKey)
     }
 
+    static func clear(platform: ChatPlatform) {
+        guard var values = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Bool] else { return }
+        if platform == .gemini {
+            values = values.filter { !$0.key.hasPrefix("gemini:") }
+        } else {
+            values = values.filter { $0.key.hasPrefix("gemini:") }
+        }
+        UserDefaults.standard.set(values, forKey: defaultsKey)
+    }
+
     static func clear() {
         UserDefaults.standard.removeObject(forKey: defaultsKey)
     }

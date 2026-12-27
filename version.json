@@ -1,0 +1,5 @@
+{
+  "shell": "1.5.0",
+  "buildRevision": 7,
+  "localizedDescription": "修复网页弹窗挂起与下载取消流泄漏，增加内存警告后台会话回收，补齐 Google 登录 UA 与中文附件名支持，升级多图选择并新增重置站点权限。"
+}

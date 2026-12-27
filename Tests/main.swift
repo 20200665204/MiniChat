@@ -72,9 +72,16 @@ for device in [ChatDevice.phone, .tablet] {
     for provider in ChatPlatform.allCases {
         let home = agent.configuration(for: provider.homeURL, geckoVersion: "162.0.2")
         precondition(home.userAgentOverride?.contains("Android 15; \(marker); rv:162.0") == true)
-        let google = agent.configuration(for: ChatPlatform.gemini.loginURL, geckoVersion: "162.0.2")
-        precondition(google.mode == .googleAuthentication)
-        precondition(google.userAgentOverride?.contains("Mobile Safari/") == true)
+        for authURL in [
+            ChatPlatform.gemini.loginURL,
+            URL(string: "https://accounts.google.cn/v3/signin")!,
+            URL(string: "https://consent.google.com/m")!,
+            URL(string: "https://myaccount.google.com/")!,
+        ] {
+            let google = agent.configuration(for: authURL, geckoVersion: "162.0.2")
+            precondition(google.mode == .googleAuthentication)
+            precondition(google.userAgentOverride?.contains("Mobile Safari/") == true)
+        }
         let restored = agent.configuration(for: provider.homeURL, geckoVersion: "162.0.2")
         precondition(restored == home && restored.mode == .standard)
     }
@@ -104,7 +111,21 @@ precondition(list[0].url.absoluteString == "https://gemini.google.com/u/1/app/ab
 let chats = ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.homeURL)
 precondition(chats.map(\.title) == ["白茶","绿茶"] && chats[0].url.fragment == nil)
 precondition(ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.loginURL).isEmpty)
-print("PASS: conversation scope, pinned provider, profile routes and untrusted links")
+precondition(ChatPlatform.chatGPT.chatPath(URL(string: "https://chatgpt.com/g/g-p-demo123/project")!) == "/g/g-p-demo123/project")
+precondition(ChatPlatform.chatGPT.chatPath(URL(string: "https://chatgpt.com/g/../project")!) == nil)
+let grouped = ChatPlatform.chatGPT.links([
+    ["url":"https://chatgpt.com/c/p1", "title":"置顶对话", "section":"置顶"],
+    ["url":"https://chatgpt.com/c/m1", "title":"月度对话", "section":"2026年12月"],
+    ["url":"https://chatgpt.com/c/m2", "title":"英文月份", "section":"December 2026"],
+    ["url":"https://chatgpt.com/c/x1", "title":"未知分组", "section":"<script>alert(1)</script>"],
+], on: ChatPlatform.chatGPT.homeURL)
+precondition(grouped.map(\.section) == ["置顶", "2026年12月", "December 2026", "最近对话"])
+precondition(ContentDispositionParser.filename(from: "attachment; filename=\"fallback.pdf\"; filename*=UTF-8''%E6%B5%8B%E8%AF%95%E6%96%87%E6%A1%A3.pdf") == "测试文档.pdf")
+precondition(ContentDispositionParser.filename(from: "attachment; filename=\"a;b.txt\"") == "a;b.txt")
+precondition(ContentDispositionParser.filename(from: "attachment; filename=report.csv") == "report.csv")
+precondition(ContentDispositionParser.filename(from: "attachment; filename=\"../../etc/passwd\"") == "passwd")
+precondition(ContentDispositionParser.filename(from: "attachment; filename=\"..\"") == nil)
+print("PASS: conversation scope, pinned provider, profile routes, sections, Content-Disposition and untrusted links")
 
 func action(_ state: SurfaceReply.State, _ attempt: Int, list: Bool = true, found: Bool = false,
             open: Bool = false, requested: Bool = true) -> SurfaceStep {

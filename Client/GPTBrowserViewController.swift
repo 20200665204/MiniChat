@@ -38,12 +38,41 @@ private final class SurfaceCallback: NSObject, EventCallback {
 }
 
 @MainActor
+private final class OneShotContinuation<T> {
+    private var continuation: CheckedContinuation<T, Never>?
+
+    init(_ continuation: CheckedContinuation<T, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: T) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: value)
+    }
+}
+
+@MainActor
+private final class PopoverDismissProxy: NSObject, UIPopoverPresentationControllerDelegate {
+    var onDismiss: (() -> Void)?
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        let handler = onDismiss
+        onDismiss = nil
+        handler?()
+    }
+}
+
+@MainActor
 final class GPTBrowserViewController: UIViewController {
     private let geckoView = GeckoView()
     private let shell: ChatShell
     private var windowID = ""
     private var revision = 0
     private var refreshJob: DispatchWorkItem?
+    private var progressHideJob: DispatchWorkItem?
+    private var pendingPromptCancels: [String: () -> Void] = [:]
+    private var popoverProxy: PopoverDismissProxy?
     private var original = false
     private var automaticHistory = false
     private var userRequested = false
@@ -208,6 +237,7 @@ final class GPTBrowserViewController: UIViewController {
         refreshJob?.cancel()
         refreshJob = nil
         userRequested = false
+        shell.history.endRefreshing()
     }
 
     private func scheduleRefresh(immediate: Bool = false, requested: Bool = false) {
@@ -276,6 +306,7 @@ final class GPTBrowserViewController: UIViewController {
             }
             if case .retry = step { return }
             self.userRequested = false
+            self.shell.history.endRefreshing()
         }
         let timeout = DispatchWorkItem { finish(nil) }
         refreshJob = timeout
@@ -349,16 +380,23 @@ final class GPTBrowserViewController: UIViewController {
         return b
     }()
 
-    func activate(_ active: Bool) {
+    func activate(_ active: Bool, clearHistory: Bool = false) {
         guard self.active != active else {
-            if active { syncViewport() }
+            if active {
+                shell.history.setPrivacyRedacted(false)
+                syncViewport()
+            }
             return
         }
         self.active = active
         if !active {
             cancelRefresh()
             shell.closeDrawer()
-            shell.history.reset()
+            if clearHistory {
+                shell.history.reset()
+            } else {
+                shell.history.setPrivacyRedacted(true)
+            }
             viewIfLoaded?.endEditing(true)
             lastOrientation = .unknown
         }
@@ -367,11 +405,37 @@ final class GPTBrowserViewController: UIViewController {
             session.setFocused(active)
         }
         if active {
+            shell.history.setPrivacyRedacted(false)
             view.setNeedsLayout()
             view.layoutIfNeeded()
             syncViewport()
             if isChat && !waitingForPaint { scheduleRefresh() }
         }
+    }
+
+    func suspendForMemoryPressure() {
+        guard !active else { return }
+        cancelRefresh()
+        cancelPendingPrompts(dismissAlert: true)
+        watch?.cancel()
+        watch = nil
+        progressHideJob?.cancel()
+        progressHideJob = nil
+        shell.closeDrawer()
+        shell.history.reset()
+        if session.isOpen() {
+            geckoView.session = nil
+            session.close()
+        }
+        didStart = false
+        waitingForPaint = true
+        lastOrientation = .unknown
+        windowID = ""
+        authenticationFlowActive = false
+        progressView.isHidden = true
+        progressView.progress = 0
+        spinner.stopAnimating()
+        retry.isHidden = true
     }
 
     private func startWatchdog() {
@@ -426,10 +490,39 @@ final class GPTBrowserViewController: UIViewController {
             self.session.load(self.platform.loginURL.absoluteString)
         })
         alert.addAction(UIAlertAction(title: "刷新当前页面", style: .default) { [weak self] _ in self?.reloadPage() })
+        alert.addAction(UIAlertAction(title: "重置站点权限", style: .default) { [weak self] _ in self?.resetSitePermissions() })
         alert.addAction(UIAlertAction(title: "查看下载", style: .default) { [weak self] _ in self?.showDownloads() })
         alert.addAction(UIAlertAction(title: "查看更新", style: .default) { _ in MiniUpdates.openReleases() })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         present(alert, animated: true)
+    }
+
+    private func resetSitePermissions() {
+        GPTSitePermissionStore.clear(platform: platform)
+        let contextId = platform == .gemini ? "gvctx67656d696e69" : nil
+        let targetURLs = Array(Set([currentURL.absoluteString, platform.homeURL.absoluteString]))
+        let title = platform.title
+        Task { @MainActor [weak self] in
+            for uri in targetURLs {
+                if let perms = try? await PermissionDelegate.permissions(
+                    for: uri,
+                    privateMode: false,
+                    contextId: contextId
+                ) {
+                    for perm in perms where perm.permission == .camera || perm.permission == .microphone || perm.permission == .geolocation {
+                        PermissionDelegate.removePermission(perm)
+                    }
+                }
+            }
+            guard let self, !self.view.isHidden, self.view.window != nil, self.presentedViewController == nil else { return }
+            let notice = UIAlertController(
+                title: "已重置 \(title) 站点权限",
+                message: "下次页面请求相机、麦克风或位置信息时会重新询问。",
+                preferredStyle: .alert
+            )
+            notice.addAction(UIAlertAction(title: "好", style: .default))
+            self.present(notice, animated: true)
+        }
     }
 
     private func navigationContext(
@@ -497,15 +590,50 @@ final class GPTBrowserViewController: UIViewController {
         UIApplication.shared.open(url, options: [:])
     }
 
-    private func confirm(title: String, message: String?) async -> Bool {
+    private func cancelPendingPrompts(matching promptId: String? = nil, dismissAlert: Bool = false) {
+        if let promptId, !promptId.isEmpty {
+            if let cancel = pendingPromptCancels.removeValue(forKey: promptId) {
+                cancel()
+                popoverProxy = nil
+                if dismissAlert, presentedViewController is UIAlertController {
+                    presentedViewController?.dismiss(animated: false)
+                }
+            }
+            return
+        }
+        let cancels = pendingPromptCancels
+        pendingPromptCancels.removeAll()
+        popoverProxy = nil
+        for cancel in cancels.values {
+            cancel()
+        }
+        if dismissAlert, presentedViewController is UIAlertController {
+            presentedViewController?.dismiss(animated: false)
+        }
+    }
+
+    private func confirm(
+        title: String,
+        message: String?,
+        promptId: String? = nil,
+        confirmTitle: String = "允许",
+        cancelTitle: String = "取消"
+    ) async -> Bool {
         guard !view.isHidden, view.window != nil, presentedViewController == nil else { return false }
+        let key = (promptId?.isEmpty == false ? promptId! : UUID().uuidString)
         return await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let finish: (Bool) -> Void = { [weak self] allowed in
+                self?.pendingPromptCancels.removeValue(forKey: key)
+                oneShot.resume(returning: allowed)
+            }
+            pendingPromptCancels[key] = { oneShot.resume(returning: false) }
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
-                continuation.resume(returning: false)
+            alert.addAction(UIAlertAction(title: cancelTitle, style: .cancel) { _ in
+                finish(false)
             })
-            alert.addAction(UIAlertAction(title: "允许", style: .default) { _ in
-                continuation.resume(returning: true)
+            alert.addAction(UIAlertAction(title: confirmTitle, style: .default) { _ in
+                finish(true)
             })
             present(alert, animated: true)
         }
@@ -595,6 +723,8 @@ extension GPTBrowserViewController: NavigationDelegate {
 extension GPTBrowserViewController: ProgressDelegate {
     func onPageStart(session: GeckoSession, url: String) {
         cancelRefresh()
+        progressHideJob?.cancel()
+        progressHideJob = nil
         shell.history.reset()
         if waitingForPaint { startWatchdog() }
         progressView.isHidden = false
@@ -609,10 +739,14 @@ extension GPTBrowserViewController: ProgressDelegate {
         if success { scheduleRefresh() }
         if !success && waitingForPaint { showRecovery() }
         progressView.setProgress(1, animated: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        progressHideJob?.cancel()
+        let job = DispatchWorkItem { [weak self] in
+            self?.progressHideJob = nil
             self?.progressView.isHidden = true
             self?.progressView.progress = 0
         }
+        progressHideJob = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: job)
     }
 }
 
@@ -635,9 +769,16 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
                 PermissionDelegate.setPermission(permission, value: value)
                 return value
             }
+            let capability: String
+            switch requestedPermission {
+            case .camera: capability = "相机"
+            case .microphone: capability = "麦克风"
+            case .geolocation: capability = "位置信息"
+            default: capability = "此权限"
+            }
             let allowed = await confirm(
-                title: "Allow \(host)?",
-                message: "当前 " + platform.title + " 页面请求使用此权限。"
+                title: "允许 \(host) 使用\(capability)？",
+                message: "当前 \(platform.title) 页面请求使用\(capability)。"
             )
             GPTSitePermissionStore.setDecision(platform: platform, allowed, for: requestedPermission, host: host)
             let value: ContentPermission.Value = allowed ? .allow : .deny
@@ -664,14 +805,14 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
 
         let capabilities: String
         switch (request.videoRequested, request.audioRequested) {
-        case (true, true): capabilities = "camera and microphone"
-        case (true, false): capabilities = "camera"
-        case (false, true): capabilities = "microphone"
+        case (true, true): capabilities = "相机和麦克风"
+        case (true, false): capabilities = "相机"
+        case (false, true): capabilities = "麦克风"
         case (false, false): return false
         }
         let allowed = await confirm(
-            title: "Allow \(request.host) to use the \(capabilities)?",
-            message: "iOS may show an additional system permission prompt."
+            title: "允许 \(request.host) 使用\(capabilities)？",
+            message: "iOS 可能还会弹出系统权限确认。"
         )
         for permission in requested {
             GPTSitePermissionStore.setDecision(platform: platform, allowed, for: permission, host: request.host)
@@ -692,7 +833,18 @@ extension GPTBrowserViewController: ContentDelegate {
     func onCrash(session: GeckoSession) {
         shell.history.reset()
         cancelRefresh()
-        session.close()
+        cancelPendingPrompts(dismissAlert: true)
+        watch?.cancel()
+        watch = nil
+        progressHideJob?.cancel()
+        progressHideJob = nil
+        waitingForPaint = true
+        lastOrientation = .unknown
+        if session.isOpen() {
+            geckoView.session = nil
+            session.close()
+        }
+        windowID = ""
         showRecovery()
     }
     func onKill(session: GeckoSession) { onCrash(session: session) }
@@ -712,14 +864,15 @@ extension GPTBrowserViewController: ContentDelegate {
         guard let input = response.body else { return }
         let info = ExternalResponseInfo(response)
         Task {
-            guard await confirm(title: "下载附件？", message: info.filename ?? info.mimeType),
+            guard await confirm(title: "下载附件？", message: info.filename ?? info.mimeType, confirmTitle: "下载"),
                   downloadStore.begin(info) else { input.close(); return }
             let store = downloadStore
+            let path = info.localFilePath
             DispatchQueue.global(qos: .utility).async {
-                let ok = info.save(input) { n in
-                    DispatchQueue.main.async { _ = store.update(localFilePath: info.localFilePath, bytesReceived: n) }
+                let ok = info.save(input, isCancelled: { store.isCancelled(localFilePath: path) }) { n in
+                    DispatchQueue.main.async { _ = store.update(localFilePath: path, bytesReceived: n) }
                 }
-                DispatchQueue.main.async { store.complete(localFilePath: info.localFilePath, succeeded: ok) }
+                DispatchQueue.main.async { store.complete(localFilePath: path, succeeded: ok) }
             }
         }
     }
@@ -730,26 +883,36 @@ extension GPTBrowserViewController: PromptDelegate {
         guard !view.isHidden, view.window != nil else { return nil }
         switch request {
         case .alert(let request):
-            _ = await confirm(title: request.title, message: request.message)
-            return .button(0)
+            return await presentAlertPrompt(request)
         case .button(let request):
             return await presentButtonPrompt(request)
         case .text(let request):
             return await presentTextPrompt(request)
         case .auth(let request):
             return await presentAuthPrompt(request)
-        case .beforeUnload:
-            return .beforeUnload(allowed: await confirm(title: "离开当前页面？", message: "未保存的输入可能会丢失。"))
-        case .folderUpload:
+        case .beforeUnload(let request):
+            return .beforeUnload(allowed: await confirm(
+                title: "离开当前页面？",
+                message: "未保存的输入可能会丢失。",
+                promptId: request.id,
+                confirmTitle: "离开"
+            ))
+        case .folderUpload(let request):
+            let detail = request.directoryName.isEmpty
+                ? "将向 \(platform.title) 上传所选文件夹的内容。"
+                : "将向 \(platform.title) 上传「\(request.directoryName)」文件夹的内容。"
             return .folderUpload(allowed: await confirm(
-                title: "Upload this folder?",
-                message: "将向 " + platform.title + " 上传所选文件夹的内容。"
+                title: "上传此文件夹？",
+                message: detail,
+                promptId: request.id,
+                confirmTitle: "上传"
             ))
         case .color(let request):
             return .color(request.value)
         case .dateTime(let request):
             return .dateTime(request.value)
         case .file(let request):
+            guard presentedViewController == nil else { return nil }
             let picker = GPTFilePicker()
             filePicker = picker
             let result = await picker.present(request: request, from: self)
@@ -758,6 +921,7 @@ extension GPTBrowserViewController: PromptDelegate {
         case .choice(let request):
             return await presentChoicePrompt(request)
         case .share(let request):
+            guard presentedViewController == nil else { return .share(.failure) }
             var items: [Any] = []
             if !request.text.isEmpty { items.append(request.text) }
             if let url = request.url.flatMap(URL.init(string:)) { items.append(url) }
@@ -772,21 +936,47 @@ extension GPTBrowserViewController: PromptDelegate {
     func onPromptDismiss(session: GeckoSession, promptId: String) {
         filePicker?.cancel()
         filePicker = nil
-        presentedViewController?.dismiss(animated: false)
+        cancelPendingPrompts(matching: promptId.isEmpty ? nil : promptId, dismissAlert: true)
+    }
+
+    private func presentAlertPrompt(_ request: AlertPromptRequest) async -> PromptResponse? {
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return nil }
+        let key = request.id.isEmpty ? UUID().uuidString : request.id
+        return await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let finish: (PromptResponse?) -> Void = { [weak self] response in
+                self?.pendingPromptCancels.removeValue(forKey: key)
+                oneShot.resume(returning: response)
+            }
+            pendingPromptCancels[key] = { oneShot.resume(returning: nil) }
+            let alert = UIAlertController(title: request.title, message: request.message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "好", style: .default) { _ in
+                finish(.button(0))
+            })
+            present(alert, animated: true)
+        }
     }
 
     private func presentButtonPrompt(_ request: ButtonPromptRequest) async -> PromptResponse? {
-        await withCheckedContinuation { continuation in
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return nil }
+        let key = request.id.isEmpty ? UUID().uuidString : request.id
+        return await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let finish: (PromptResponse?) -> Void = { [weak self] response in
+                self?.pendingPromptCancels.removeValue(forKey: key)
+                oneShot.resume(returning: response)
+            }
+            pendingPromptCancels[key] = { oneShot.resume(returning: nil) }
             let alert = UIAlertController(title: request.title, message: request.message, preferredStyle: .alert)
             let titles = request.buttonTitles + request.customButtonTitles
             for (index, title) in titles.enumerated() {
                 alert.addAction(UIAlertAction(title: title, style: index == 1 ? .cancel : .default) { _ in
-                    continuation.resume(returning: .button(index))
+                    finish(.button(index))
                 })
             }
             if titles.isEmpty {
-                alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
-                    continuation.resume(returning: .button(0))
+                alert.addAction(UIAlertAction(title: "好", style: .default) { _ in
+                    finish(.button(0))
                 })
             }
             present(alert, animated: true)
@@ -794,38 +984,54 @@ extension GPTBrowserViewController: PromptDelegate {
     }
 
     private func presentTextPrompt(_ request: TextPromptRequest) async -> PromptResponse? {
-        await withCheckedContinuation { continuation in
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return nil }
+        let key = request.id.isEmpty ? UUID().uuidString : request.id
+        return await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let finish: (PromptResponse?) -> Void = { [weak self] response in
+                self?.pendingPromptCancels.removeValue(forKey: key)
+                oneShot.resume(returning: response)
+            }
+            pendingPromptCancels[key] = { oneShot.resume(returning: nil) }
             let alert = UIAlertController(title: request.title, message: request.message, preferredStyle: .alert)
             alert.addTextField { $0.text = request.value }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
-                continuation.resume(returning: nil)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+                finish(nil)
             })
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
-                continuation.resume(returning: .text(alert.textFields?.first?.text ?? ""))
+            alert.addAction(UIAlertAction(title: "好", style: .default) { _ in
+                finish(.text(alert.textFields?.first?.text ?? ""))
             })
             present(alert, animated: true)
         }
     }
 
     private func presentAuthPrompt(_ request: AuthPromptRequest) async -> PromptResponse? {
-        await withCheckedContinuation { continuation in
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return nil }
+        let key = request.id.isEmpty ? UUID().uuidString : request.id
+        return await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let finish: (PromptResponse?) -> Void = { [weak self] response in
+                self?.pendingPromptCancels.removeValue(forKey: key)
+                oneShot.resume(returning: response)
+            }
+            pendingPromptCancels[key] = { oneShot.resume(returning: nil) }
             let alert = UIAlertController(title: request.title, message: request.message, preferredStyle: .alert)
             alert.addTextField {
-                $0.placeholder = "Username"
+                $0.placeholder = "用户名"
                 $0.text = request.username
                 $0.textContentType = .username
             }
             alert.addTextField {
-                $0.placeholder = "Password"
+                $0.placeholder = "密码"
                 $0.text = request.password
                 $0.isSecureTextEntry = true
                 $0.textContentType = .password
             }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
-                continuation.resume(returning: nil)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+                finish(nil)
             })
-            alert.addAction(UIAlertAction(title: "Sign In", style: .default) { _ in
-                continuation.resume(returning: .auth(
+            alert.addAction(UIAlertAction(title: "登录", style: .default) { _ in
+                finish(.auth(
                     username: alert.textFields?[0].text ?? "",
                     password: alert.textFields?[1].text ?? ""
                 ))
@@ -835,20 +1041,33 @@ extension GPTBrowserViewController: PromptDelegate {
     }
 
     private func presentChoicePrompt(_ request: SelectPromptRequest) async -> PromptResponse? {
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return nil }
         let choices = request.choices.flatMap { $0.items ?? [$0] }.filter { !$0.separator && !$0.disabled }
+        let key = request.id.isEmpty ? UUID().uuidString : request.id
         return await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation(continuation)
+            let finish: (PromptResponse?) -> Void = { [weak self] response in
+                self?.pendingPromptCancels.removeValue(forKey: key)
+                self?.popoverProxy = nil
+                oneShot.resume(returning: response)
+            }
+            pendingPromptCancels[key] = { oneShot.resume(returning: nil) }
             let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
             for choice in choices {
                 alert.addAction(UIAlertAction(title: choice.label, style: .default) { _ in
-                    continuation.resume(returning: .choices([choice.id]))
+                    finish(.choices([choice.id]))
                 })
             }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
-                continuation.resume(returning: nil)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+                finish(nil)
             })
             if let popover = alert.popoverPresentationController {
                 popover.sourceView = geckoView
                 popover.sourceRect = request.anchor.rect ?? geckoView.bounds
+                let proxy = PopoverDismissProxy()
+                proxy.onDismiss = { finish(nil) }
+                popoverProxy = proxy
+                popover.delegate = proxy
             }
             present(alert, animated: true)
         }

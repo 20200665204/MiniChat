@@ -67,12 +67,19 @@ struct GPTUserAgentPolicy {
         )
     }
 
+    private static let googleAuthHosts: Set<String> = [
+        "accounts.google.com",
+        "accounts.google.cn",
+        "consent.google.com",
+        "myaccount.google.com",
+    ]
+
     private func isGoogleAuthenticationURL(_ url: URL?) -> Bool {
         guard let host = url?.host?
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".")) else {
             return false
         }
-        return host == "accounts.google.com"
+        return Self.googleAuthHosts.contains(host)
     }
 }

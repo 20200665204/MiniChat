@@ -13,22 +13,32 @@ struct ExternalResponseInfo {
         url = r.uri
         mimeType = r.header("Content-Type")
         contentLength = r.header("Content-Length").flatMap(Int64.init)
-        filename = r.header("Content-Disposition")?.components(separatedBy: "filename=").dropFirst().first?
-            .components(separatedBy: ";").first?.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+        filename = ContentDispositionParser.filename(from: r.header("Content-Disposition"))
     }
 
-    func save(_ stream: InputStream, progress: (Int64) -> Void) -> Bool {
-        guard let output = OutputStream(toFileAtPath: localFilePath, append: false) else { return false }
+    func save(
+        _ stream: InputStream,
+        isCancelled: () -> Bool = { false },
+        progress: (Int64) -> Void
+    ) -> Bool {
+        guard !isCancelled(),
+              let output = OutputStream(toFileAtPath: localFilePath, append: false) else {
+            stream.close()
+            return false
+        }
         stream.open()
         output.open()
         defer { stream.close(); output.close() }
         var bytes = [UInt8](repeating: 0, count: 65536)
         var count: Int64 = 0
         while true {
+            if isCancelled() { return false }
             let n = stream.read(&bytes, maxLength: 65536)
+            if isCancelled() { return false }
             if n <= 0 { return n == 0 && count > 0 }
             var offset = 0
             while offset < n {
+                if isCancelled() { return false }
                 let wrote = bytes.withUnsafeBufferPointer { output.write($0.baseAddress! + offset, maxLength: n - offset) }
                 if wrote <= 0 { return false }
                 offset += wrote

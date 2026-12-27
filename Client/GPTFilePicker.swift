@@ -1,20 +1,76 @@
 // Derived from GPT-13 fcf6960. Modified by MiniChat, GPL-3.0. See NOTICE.md.
-import MobileCoreServices
 import GeckoView
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
+
+private final class UploadNameAllocator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var used = Set<String>()
+
+    func reserve(in root: URL, preferredName: String, fallbackExtension: String?) -> URL {
+        let baseRaw = (preferredName as NSString).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidate = baseRaw.isEmpty ? UUID().uuidString : baseRaw
+        if (candidate as NSString).pathExtension.isEmpty,
+           let ext = fallbackExtension, !ext.isEmpty {
+            candidate += ".\(ext)"
+        }
+        let stem = (candidate as NSString).deletingPathExtension
+        let ext = (candidate as NSString).pathExtension
+        let fm = FileManager.default
+
+        lock.lock()
+        defer { lock.unlock() }
+        var name = candidate
+        var suffix = 2
+        while used.contains(name) || fm.fileExists(atPath: root.appendingPathComponent(name).path) {
+            name = ext.isEmpty ? "\(stem) (\(suffix))" : "\(stem) (\(suffix)).\(ext)"
+            suffix += 1
+        }
+        used.insert(name)
+        return root.appendingPathComponent(name)
+    }
+}
 
 @MainActor
 final class GPTFilePicker: NSObject {
     private weak var presenter: UIViewController?
     private var continuation: CheckedContinuation<[String: Any]?, Never>?
     private var allowsMultipleSelection = false
+    private var mimeTypes: [String] = []
+
+    nonisolated static func cleanupStaleUploads(maxAge: TimeInterval = 24 * 3600) {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-maxAge)
+        for folder in ["MiniChatUploads", "ReynardGPTUploads"] {
+            let dir = fm.temporaryDirectory.appendingPathComponent(folder, isDirectory: true)
+            guard let children = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: .skipsHiddenFiles
+            ) else { continue }
+            for item in children {
+                let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                    ?? .distantPast
+                if modified < cutoff {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+    }
 
     func present(
         request: FilePickerPromptRequest,
         from presenter: UIViewController
     ) async -> [String: Any]? {
+        guard presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil else {
+            return nil
+        }
         self.presenter = presenter
         allowsMultipleSelection = request.mode == "multiple"
+        mimeTypes = request.mimeTypes
 
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
@@ -28,20 +84,18 @@ final class GPTFilePicker: NSObject {
     }
 
     private func presentSourceMenu() {
-        guard let presenter else {
+        guard let presenter, presenter.presentedViewController == nil else {
             finish(nil)
             return
         }
 
         let alert = UIAlertController(title: "添加附件", message: nil, preferredStyle: .actionSheet)
-        if UIImagePickerController.isSourceTypeAvailable(.photoLibrary) {
-            alert.addAction(UIAlertAction(title: "照片图库", style: .default) { [weak self] _ in
-                self?.presentMediaPicker(sourceType: .photoLibrary)
-            })
-        }
+        alert.addAction(UIAlertAction(title: "照片图库", style: .default) { [weak self] _ in
+            self?.presentPhotoPicker()
+        })
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             alert.addAction(UIAlertAction(title: "拍照", style: .default) { [weak self] _ in
-                self?.presentMediaPicker(sourceType: .camera)
+                self?.presentCameraPicker()
             })
         }
         alert.addAction(UIAlertAction(title: "选取文件", style: .default) { [weak self] _ in
@@ -59,49 +113,125 @@ final class GPTFilePicker: NSObject {
                 width: 1,
                 height: 1
             )
+            popover.delegate = self
         }
         presenter.present(alert, animated: true)
     }
 
     private func presentDocumentPicker() {
-        guard let presenter else {
+        guard let presenter, presenter.presentedViewController == nil else {
             finish(nil)
             return
         }
-        let picker = UIDocumentPickerViewController(
-            documentTypes: [kUTTypeItem as String],
-            in: .open
-        )
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.presentationController?.delegate = self
         presenter.present(picker, animated: true)
     }
 
-    private func presentMediaPicker(sourceType: UIImagePickerController.SourceType) {
-        guard let presenter else {
+    private func presentPhotoPicker() {
+        guard let presenter, presenter.presentedViewController == nil else {
+            finish(nil)
+            return
+        }
+        var configuration = PHPickerConfiguration()
+        configuration.selectionLimit = allowsMultipleSelection ? 0 : 1
+        let normalized = mimeTypes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        if !normalized.isEmpty {
+            if normalized.allSatisfy({ $0.hasPrefix("image/") }) {
+                configuration.filter = .images
+            } else if normalized.allSatisfy({ $0.hasPrefix("video/") }) {
+                configuration.filter = .videos
+            }
+        }
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        picker.presentationController?.delegate = self
+        presenter.present(picker, animated: true)
+    }
+
+    private func presentCameraPicker() {
+        guard let presenter, presenter.presentedViewController == nil else {
             finish(nil)
             return
         }
         let picker = UIImagePickerController()
         picker.delegate = self
-        picker.sourceType = sourceType
+        picker.sourceType = .camera
+        picker.presentationController?.delegate = self
         presenter.present(picker, animated: true)
     }
 
-    private func stage(urls: [URL]) -> [String: Any]? {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ReynardGPTUploads", isDirectory: true)
+    nonisolated private static func makeStagingDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("MiniChatUploads", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+
+    nonisolated private static func copyIntoStaging(
+        source: URL,
+        root: URL,
+        fallbackExtension: String?,
+        allocator: UploadNameAllocator
+    ) -> String? {
+        let accessed = source.startAccessingSecurityScopedResource()
+        defer { if accessed { source.stopAccessingSecurityScopedResource() } }
+        let destination = allocator.reserve(
+            in: root,
+            preferredName: source.lastPathComponent,
+            fallbackExtension: fallbackExtension
+        )
+        do {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return destination.path
+        } catch {
+            return nil
+        }
+    }
+
+    nonisolated private static func writeImage(
+        _ image: UIImage,
+        root: URL,
+        allocator: UploadNameAllocator
+    ) -> String? {
+        guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
+        let destination = allocator.reserve(
+            in: root,
+            preferredName: "photo.jpg",
+            fallbackExtension: "jpg"
+        )
+        do {
+            try data.write(to: destination, options: .atomic)
+            return destination.path
+        } catch {
+            return nil
+        }
+    }
+
+    nonisolated private static func preferredTypeIdentifier(for provider: NSItemProvider) -> String? {
+        let ids = provider.registeredTypeIdentifiers
+        if let media = ids.first(where: { id in
+            guard let type = UTType(id) else { return false }
+            return type.conforms(to: .image) || type.conforms(to: .movie)
+        }) {
+            return media
+        }
+        return ids.first
+    }
+
+    private func stage(urls: [URL]) -> [String: Any]? {
+        Self.cleanupStaleUploads()
+        let root = Self.makeStagingDirectory()
+        let allocator = UploadNameAllocator()
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             var paths: [String] = []
             for source in urls {
-                let accessed = source.startAccessingSecurityScopedResource()
-                defer { if accessed { source.stopAccessingSecurityScopedResource() } }
-                let name = source.lastPathComponent.isEmpty ? UUID().uuidString : source.lastPathComponent
-                let destination = root.appendingPathComponent(name)
-                try FileManager.default.copyItem(at: source, to: destination)
-                paths.append(destination.path)
+                if let path = Self.copyIntoStaging(source: source, root: root, fallbackExtension: nil, allocator: allocator) {
+                    paths.append(path)
+                }
             }
             return paths.isEmpty ? nil : ["files": paths]
         } catch {
@@ -110,17 +240,85 @@ final class GPTFilePicker: NSObject {
     }
 
     private func stage(image: UIImage) -> [String: Any]? {
-        guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ReynardGPTUploads", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let destination = root.appendingPathComponent("photo.jpg")
+        Self.cleanupStaleUploads()
+        let root = Self.makeStagingDirectory()
+        let allocator = UploadNameAllocator()
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try data.write(to: destination, options: .atomic)
-            return ["files": [destination.path]]
+            guard let path = Self.writeImage(image, root: root, allocator: allocator) else { return nil }
+            return ["files": [path]]
         } catch {
             return nil
+        }
+    }
+
+    private func stage(results: [PHPickerResult]) {
+        guard !results.isEmpty else {
+            finish(nil)
+            return
+        }
+        Self.cleanupStaleUploads()
+        let root = Self.makeStagingDirectory()
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        } catch {
+            finish(nil)
+            return
+        }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        let allocator = UploadNameAllocator()
+        var staged: [(Int, String)] = []
+
+        for (index, result) in results.enumerated() {
+            let provider = result.itemProvider
+            group.enter()
+            if let typeId = Self.preferredTypeIdentifier(for: provider) {
+                _ = provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
+                    let fallbackExt = UTType(typeId)?.preferredFilenameExtension
+                    if let url,
+                       let path = Self.copyIntoStaging(source: url, root: root, fallbackExtension: fallbackExt, allocator: allocator) {
+                        lock.lock()
+                        staged.append((index, path))
+                        lock.unlock()
+                        group.leave()
+                    } else if provider.canLoadObject(ofClass: UIImage.self) {
+                        _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
+                            if let image = object as? UIImage,
+                               let path = Self.writeImage(image, root: root, allocator: allocator) {
+                                lock.lock()
+                                staged.append((index, path))
+                                lock.unlock()
+                            }
+                            group.leave()
+                        }
+                    } else {
+                        group.leave()
+                    }
+                }
+            } else if provider.canLoadObject(ofClass: UIImage.self) {
+                _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
+                    if let image = object as? UIImage,
+                       let path = Self.writeImage(image, root: root, allocator: allocator) {
+                        lock.lock()
+                        staged.append((index, path))
+                        lock.unlock()
+                    }
+                    group.leave()
+                }
+            } else {
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            lock.lock()
+            let paths = staged.sorted { $0.0 < $1.0 }.map(\.1)
+            lock.unlock()
+            Task { @MainActor [weak self] in
+                self?.finish(paths.isEmpty ? nil : ["files": paths])
+            }
         }
     }
 
@@ -128,6 +326,21 @@ final class GPTFilePicker: NSObject {
         guard let continuation else { return }
         self.continuation = nil
         continuation.resume(returning: result)
+    }
+}
+
+extension GPTFilePicker: UIPopoverPresentationControllerDelegate {
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(nil)
+    }
+}
+
+extension GPTFilePicker: PHPickerViewControllerDelegate {
+    nonisolated func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        Task { @MainActor [weak self] in
+            picker.dismiss(animated: true)
+            self?.stage(results: results)
+        }
     }
 }
 

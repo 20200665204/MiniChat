@@ -18,6 +18,8 @@ function example(provider,pathname) {
     if(!state.loadedList) return [];
     if(s.startsWith('a[')) return [link(path)];
     return [{localName:"h2",textContent:"Today"},link(path),link(path),link(path,origin+".evil.org"),
+      {localName:"h2",textContent:"Pinned"},link(gem?"/u/1/app/pinned":"/c/pinned-1"),
+      {localName:"h2",textContent:"2026年12月"},link(gem?"/u/1/app/dec":"/c/dec-1"),
       link("/u/2/app/x"),link("/auth/login"),link("/app/wrong"),link("/c/../evil")];
   }};
   const button={closest(){return false},getAttribute(){return String(state.expanded)},getClientRects(){return [1]},click(){state.clicked++}};
@@ -29,7 +31,12 @@ function example(provider,pathname) {
       return [sidebar]
     }};
   const win={document,windowUtils:{USER_SHEET:1,
-    loadSheetUsingURIString(uri){assert(decodeURIComponent(uri).includes(gem?"rich-textarea":"#prompt-textarea"));state.loaded++},
+    loadSheetUsingURIString(uri){
+      const css=decodeURIComponent(uri);
+      assert(css.includes(gem?"rich-textarea":"#prompt-textarea"));
+      assert(css.includes("clip-path:inset(100%)"));
+      state.loaded++;
+    },
     removeSheetUsingURIString(){state.loaded--}}};
   win.top=win;
   const child={contentWindow:win};
@@ -38,10 +45,19 @@ function example(provider,pathname) {
 }
 for (const provider of ["gemini","chatGPT"]) {
   const {query,state,origin,path,win,document}=example(provider);
-  assert.equal(query().rows.length,1);
-  assert.equal(query().rows[0].url,origin+path);
-  assert.equal(query().rows[0].title,"茶叶 做法");
-  assert.equal(query().rows[0].section,"今天");
+  const initial=query();
+  assert.equal(initial.rows.length,3);
+  assert.equal(initial.rows[0].url,origin+path);
+  assert.equal(initial.rows[0].title,"茶叶 做法");
+  assert.equal(initial.rows[0].section,"今天");
+  assert.equal(initial.rows[1].section,"置顶");
+  assert.equal(initial.rows[2].section,"2026年12月");
+  assert.equal(query({path:path+"/"}).rows.length,3);
+  if (!provider.startsWith("gem")) {
+    document.location.pathname="/g/g-p-proj/project";
+    assert.equal(query({path:"/g/g-p-proj/project"}).state,"ready");
+    document.location.pathname=path;
+  }
   assert.equal(query({list:false}).rows.length,0);
   assert.equal(state.loaded,1);
   assert.equal(state.clicked,0);
@@ -59,8 +75,8 @@ for (const provider of ["gemini","chatGPT"]) {
   state.login=false; state.loadedList=false;
   state.composer=false; assert.equal(query().state,"waiting");
   state.composer=true; assert.equal(query().state,"ready"); assert.equal(query().rows.length,0);
-  state.loadedList=true; assert.equal(query().rows.length,1);
-  state.composer=false; assert.equal(query().rows.length,1);
+  state.loadedList=true; assert.equal(query().rows.length,3);
+  state.composer=false; assert.equal(query().rows.length,3);
   state.composer=true; state.password=true; assert.equal(query().rows.length,0);
   state.password=false; query(); document.location.pathname="/auth/login";
   assert.equal(query().rows.length,0); assert.equal(state.loaded,0);
