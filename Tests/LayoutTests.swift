@@ -11,6 +11,11 @@ private final class Canvas: NSView {
 func testChatLayout() {
     for device in [ChatDevice.phone, .tablet] {
         let canvas = Canvas(frame: NSRect(x: 0, y: 0, width: 375, height: 812))
+        let root = Canvas(frame: canvas.frame)
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(canvas)
+        let windowWidth = canvas.widthAnchor.constraint(equalToConstant: 375)
+        let windowHeight = canvas.heightAnchor.constraint(equalToConstant: 812)
         let page = NSView()
         let bar = NSView()
         let safe = NSLayoutGuide()
@@ -25,6 +30,9 @@ func testChatLayout() {
         let right = safe.rightAnchor.constraint(equalTo: canvas.rightAnchor)
         let top = keyboard.topAnchor.constraint(equalTo: canvas.bottomAnchor)
         NSLayoutConstraint.activate([
+            canvas.leftAnchor.constraint(equalTo: root.leftAnchor),
+            canvas.topAnchor.constraint(equalTo: root.topAnchor),
+            windowWidth, windowHeight,
             left, right, top,
             safe.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 24),
             safe.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -20),
@@ -41,14 +49,18 @@ func testChatLayout() {
             ? [(375,812,0,375,false), (812,375,50,599,false), (375,812,0,375,false)]
             : [(744,1133,0,744,true), (1133,744,0,1133,true), (375,744,0,375,false), (744,1133,0,744,true)]
         for (width, height, inset, expected, wide) in sizes {
-            canvas.setFrameSize(NSSize(width: width, height: height))
+            root.setFrameSize(NSSize(width: width, height: height))
+            windowWidth.constant = width
+            windowHeight.constant = height
             left.constant = inset
             right.constant = -inset
             precondition(device.usesWideToolbar(availableWidth: width - 2*inset) == wide)
             for overlap: CGFloat in [20, 220, 260, 44, 20] {
                 top.constant = -overlap
-                canvas.layoutSubtreeIfNeeded()
+                root.layoutSubtreeIfNeeded()
                 let frame = page.frame
+                precondition(canvas.frame.size == NSSize(width: width, height: height))
+                precondition(frame.minX >= inset && frame.maxX <= width - inset)
                 precondition(!page.hasAmbiguousLayout)
                 precondition(abs(frame.width - expected) < 1 && abs(frame.midX - width/2) < 1,
                              "Unexpected page width or center \(frame) at \(width)")
