@@ -54,7 +54,7 @@ def check_layout_support(data):
     for marker in (b'ChatDevice', b'keyboardLayoutGuide', b'setFollowsUndockedKeyboard:', b'syncOrientation',
                    b'SurfaceCallback', b'MiniChat.geminiProfileHome', b'MiniChat.skippedUpdateVersion',
                    b'didReceiveMemoryWarning', b'ChatShell', b'HistorySidebar', b'MiniChat:Surface',
-                   b'setShowsMenuAsPrimaryAction:', b'MiniChatGoogle-', b'minichat-ctx:gvctx67656d696e69',
+                   b'setShowsMenuAsPrimaryAction:', b'MiniChat.desktopMode.', b'minichat-ctx:gvctx67656d696e69',
                    b'https://antigravity.google.com/', b'https://drive.google.com/drive/my-drive',
                    b'https://photos.google.com/', b'ModalSessionViewController',
                    b'AntigravityQRScannerViewController', b'filesInWebKitDirectory',
