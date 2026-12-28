@@ -184,38 +184,42 @@ enum AntigravityPairingLink {
     // antigravity.google.com or antigravity.google remote-control link.
     static func extract(from raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        let pattern = #"https://antigravity\.google(?:\.com)?(?:/[^\s"'<>]*)?"#
-        guard let range = trimmed.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else {
+        guard !trimmed.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"https?://[^\s"'<>]+"#, options: [.caseInsensitive]) else {
             return nil
         }
 
-        var candidate = String(trimmed[range])
-        while let last = candidate.last, ".,;)]}".contains(last) {
-            candidate.removeLast()
-        }
+        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for match in regex.matches(in: trimmed, range: fullRange) {
+            guard let range = Range(match.range, in: trimmed) else { continue }
+            var candidate = String(trimmed[range])
+            while let last = candidate.last, ".,;)]}".contains(last) {
+                candidate.removeLast()
+            }
+            guard let url = URL(string: candidate),
+                  url.scheme?.lowercased() == "https",
+                  url.port == nil,
+                  url.user == nil,
+                  url.password == nil,
+                  let host = url.host?.lowercased(),
+                  host == "antigravity.google.com" || host == "antigravity.google",
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                continue
+            }
 
-        guard let url = URL(string: candidate),
-              url.scheme?.lowercased() == "https",
-              url.port == nil,
-              url.user == nil,
-              url.password == nil,
-              let host = url.host?.lowercased(),
-              host == "antigravity.google.com" || host == "antigravity.google",
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-
-        // Normalize short antigravity.google /r/ or /remote/ handoff links onto
-        // the web dashboard origin while keeping any pairing query intact.
-        if host == "antigravity.google" {
-            let path = components.path.lowercased()
-            if path == "/r" || path.hasPrefix("/r/") || path == "/remote" || path.hasPrefix("/remote/") {
-                components.host = "antigravity.google.com"
+            // Normalize short antigravity.google /r/ or /remote/ handoff links onto
+            // the web dashboard origin while keeping any pairing query intact.
+            if host == "antigravity.google" {
+                let path = components.path.lowercased()
+                if path == "/r" || path.hasPrefix("/r/") || path == "/remote" || path.hasPrefix("/remote/") {
+                    components.host = "antigravity.google.com"
+                }
+            }
+            if let resolved = components.url {
+                return resolved
             }
         }
-        return components.url
+        return nil
     }
 }
 

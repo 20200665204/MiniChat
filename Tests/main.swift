@@ -142,6 +142,7 @@ precondition(ChatPlatform.antigravity.safeResumeURL(from: URL(string: "https://a
 
 // Pairing link parser
 precondition(AntigravityPairingLink.extract(from: "Open https://antigravity.google.com/r/devbox-swift?p=c%2F123 on another device.")?.absoluteString == "https://antigravity.google.com/r/devbox-swift?p=c%2F123")
+precondition(AntigravityPairingLink.extract(from: "Docs https://example.org then https://antigravity.google/r/devbox-1")?.absoluteString == "https://antigravity.google.com/r/devbox-1")
 precondition(AntigravityPairingLink.extract(from: "https://antigravity.google/r/devbox-1")?.absoluteString == "https://antigravity.google.com/r/devbox-1")
 precondition(AntigravityPairingLink.extract(from: "https://antigravity.google.com.evil.org/r/x") == nil)
 precondition(AntigravityPairingLink.extract(from: "http://antigravity.google.com/r/x") == nil)
