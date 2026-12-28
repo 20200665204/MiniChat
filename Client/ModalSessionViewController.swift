@@ -341,7 +341,7 @@ extension ModalSessionViewController: NavigationDelegate {
             updateUserAgent(for: url)
             self.session.load(uri)
         case .openExternally:
-            UIApplication.shared.open(url, options: [:])
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
         case .deny:
             break
         }
@@ -363,7 +363,7 @@ extension ModalSessionViewController: NavigationDelegate {
             if policy.beginsAuthenticationFlow(url) { authenticationFlowActive = true }
             return .allow
         case .openExternally:
-            if let url { UIApplication.shared.open(url, options: [:]) }
+            if let url { UIApplication.shared.open(url, options: [:], completionHandler: nil) }
             return .deny
         case .deny:
             return .deny
