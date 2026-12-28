@@ -1,9 +1,33 @@
 // Derived from GPT-13 fcf6960. Modified by MiniChat, GPL-3.0. See NOTICE.md.
 import Foundation
 import GeckoView
+import UIKit
 
 extension Notification.Name {
     static let gptDownloadsDidChange = Notification.Name("GPTDownloadsDidChange")
+}
+
+@MainActor
+final class MiniIdleTimerCoordinator {
+    static let shared = MiniIdleTimerCoordinator()
+    private var keepAwakeByUser = false
+    private var keepAwakeByDownload = false
+
+    var isUserKeepAwakeEnabled: Bool { keepAwakeByUser }
+
+    func setUserKeepAwake(_ enabled: Bool) {
+        keepAwakeByUser = enabled
+        apply()
+    }
+
+    func setDownloadActive(_ active: Bool) {
+        keepAwakeByDownload = active
+        apply()
+    }
+
+    private func apply() {
+        UIApplication.shared.isIdleTimerDisabled = keepAwakeByUser || keepAwakeByDownload
+    }
 }
 
 struct GPTDownloadItem: Equatable {
@@ -24,6 +48,18 @@ struct GPTDownloadItem: Equatable {
     var progress: Double? {
         guard let expectedBytes, expectedBytes > 0 else { return nil }
         return min(max(Double(downloadedBytes) / Double(expectedBytes), 0), 1)
+    }
+
+    var isImageMedia: Bool {
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") { return true }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        return ["jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "tif", "tiff"].contains(ext)
+    }
+
+    var isVideoMedia: Bool {
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("video/") { return true }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        return ["mp4", "mov", "m4v"].contains(ext)
     }
 }
 
@@ -346,14 +382,31 @@ final class GPTDownloadStore {
         case "image/jpeg": return "jpg"
         case "image/webp": return "webp"
         case "image/gif": return "gif"
+        case "image/heic": return "heic"
+        case "image/heif": return "heif"
+        case "image/svg+xml": return "svg"
+        case "video/mp4": return "mp4"
+        case "video/quicktime": return "mov"
+        case "video/webm": return "webm"
+        case "audio/mpeg": return "mp3"
+        case "audio/mp4": return "m4a"
+        case "audio/wav", "audio/x-wav": return "wav"
         case "application/pdf": return "pdf"
         case "application/zip": return "zip"
+        case "application/gzip", "application/x-gzip": return "gz"
+        case "application/json": return "json"
         case "text/plain": return "txt"
+        case "text/csv": return "csv"
+        case "text/markdown": return "md"
+        case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "docx"
+        case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "xlsx"
+        case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "pptx"
         default: return nil
         }
     }
 
     private func notifyChange() {
+        MiniIdleTimerCoordinator.shared.setDownloadActive(!activeDownloads.isEmpty)
         NotificationCenter.default.post(name: .gptDownloadsDidChange, object: self)
     }
 }

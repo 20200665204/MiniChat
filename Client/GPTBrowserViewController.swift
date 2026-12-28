@@ -12,8 +12,8 @@ private func makeWebsiteModeSetting(
         appVersionOverride: configuration.appVersionOverride,
         oscpuOverride: configuration.oscpuOverride,
         buildIDOverride: configuration.buildIDOverride,
-        userAgentMode: 0,
-        viewportMode: 0
+        userAgentMode: configuration.userAgentMode,
+        viewportMode: configuration.viewportMode
     )
 }
 
@@ -77,12 +77,13 @@ final class GPTBrowserViewController: UIViewController {
     private var automaticHistory = false
     private var userRequested = false
     private let spinner = UIActivityIndicatorView(style: .medium)
-    private var isChat: Bool { platform.chatPath(currentURL) != nil }
+    private var isChat: Bool { platform.usesEnhancedChatSurface && platform.chatPath(currentURL) != nil }
     private let progressView = UIProgressView(progressViewStyle: .bar)
     let platform: ChatPlatform
     var switchPlatform: ((ChatPlatform) -> Void)?
     private let policy: GPTNavigationPolicy
     private let userAgentPolicy: GPTUserAgentPolicy
+    private var prefersDesktopMode: Bool
     private var active = false
     private var didStart = false
     private var lastOrientation: UIInterfaceOrientation = .unknown
@@ -90,22 +91,35 @@ final class GPTBrowserViewController: UIViewController {
     private let session: GeckoSession
     private let downloadStore = GPTDownloadStore.shared
     private var filePicker: GPTFilePicker?
+    private weak var activeModalSession: ModalSessionViewController?
     private var authenticationFlowActive = false
     private var activeUserAgentConfiguration: GPTUserAgentConfiguration
     private var currentURL: URL
+    private var resumeURL: URL?
+    private var pendingLoadURL: URL?
+
     init(platform: ChatPlatform) {
         self.platform = platform
         policy = GPTNavigationPolicy(platform)
-        let agent = GPTUserAgentPolicy(device: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
+        let device: ChatDevice = UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone
+        let agent = GPTUserAgentPolicy(device: device, platform: platform)
+        let desktop = GPTDesktopModeStore.prefersDesktop(for: platform)
         let url = platform.initialURL()
-        let initial = agent.configuration(for: url, geckoVersion: GeckoRuntime.version)
-        shell = ChatShell(platform: platform, device: agent.device)
+        let initial = agent.configuration(
+            for: url,
+            geckoVersion: GeckoRuntime.version,
+            prefersDesktopMode: desktop
+        )
+        shell = ChatShell(platform: platform, device: device)
+        shell.prefersDesktopMode = desktop
         userAgentPolicy = agent
+        prefersDesktopMode = desktop
         activeUserAgentConfiguration = initial
         session = makeInitialSession(initial)
         currentURL = url
         super.init(nibName: nil, bundle: nil)
     }
+
     required init?(coder: NSCoder) { fatalError("Programmatic only") }
     private var lastExternalOpen: (url: URL, date: Date)?
 
@@ -115,6 +129,9 @@ final class GPTBrowserViewController: UIViewController {
         configureLayout()
         shell.onSwitch = { [weak self] in self?.switchPlatform?($0) }
         shell.onBack = { [weak self] in self?.goBack() }
+        shell.onForward = { [weak self] in self?.goForward() }
+        shell.onHome = { [weak self] in self?.returnHome() }
+        shell.onToggleDesktopMode = { [weak self] in self?.toggleDesktopMode() }
         shell.history.settings = { [weak self] in self?.showSettings() }
         shell.history.newChat = { [weak self] in self?.newChat() }
         shell.history.website = { [weak self] in self?.setOriginal(true, history: true) }
@@ -183,8 +200,8 @@ final class GPTBrowserViewController: UIViewController {
         }
     }
 
-    // The host keeps both pages alive. Only the visible one may start or
-    // notify Gecko, and only after UIKit has assigned the real viewport.
+    // The host keeps active pages alive within the LRU pool. Only the visible
+    // one may start or notify Gecko, and only after UIKit assigns the real viewport.
     private func syncViewport() {
         guard active, !view.isHidden, view.window != nil,
               geckoView.bounds.width > 0, geckoView.bounds.height > 0 else { return }
@@ -201,6 +218,18 @@ final class GPTBrowserViewController: UIViewController {
               orientation != .unknown, orientation != lastOrientation else { return }
         lastOrientation = orientation
         session.notifyScreenOrientationChanged(to: orientation)
+    }
+
+    func openTrustedURL(_ url: URL) {
+        guard policy.isPrimaryHost(url) else { return }
+        guard session.isOpen() else {
+            pendingLoadURL = url
+            return
+        }
+        pendingLoadURL = nil
+        updateUserAgent(for: url)
+        startWatchdog()
+        session.load(url.absoluteString)
     }
 
     private func newChat() {
@@ -220,6 +249,7 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func setOriginal(_ value: Bool, history: Bool = false, automatic: Bool = false) {
+        guard platform.usesEnhancedChatSurface else { return }
         cancelRefresh()
         original = value
         automaticHistory = automatic
@@ -241,7 +271,7 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func scheduleRefresh(immediate: Bool = false, requested: Bool = false) {
-        guard active, isChat, !original, session.isOpen() else { return }
+        guard platform.usesEnhancedChatSurface, active, isChat, !original, session.isOpen() else { return }
         let explicit = requested || shell.drawerVisible || (userRequested && shell.showsHistory)
         cancelRefresh()
         userRequested = explicit
@@ -260,7 +290,7 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func requestPage(attempt: Int = 0, openingWebsite: Bool = false, requested: Bool = false) {
-        guard active, session.isOpen(), !windowID.isEmpty else { return }
+        guard platform.usesEnhancedChatSurface, active, session.isOpen(), !windowID.isEmpty else { return }
         revision += 1
         let token = revision
         let url = currentURL
@@ -322,7 +352,9 @@ final class GPTBrowserViewController: UIViewController {
         session.permissionDelegate = self
         session.promptDelegate = self
         session.selectionActionDelegate = selectionController
-        let initialURL = platform.initialURL()
+        let initialURL = pendingLoadURL ?? resumeURL ?? platform.initialURL()
+        pendingLoadURL = nil
+        resumeURL = nil
         currentURL = initialURL
         updateUserAgent(for: initialURL)
         windowID = platform.windowID()
@@ -339,6 +371,10 @@ final class GPTBrowserViewController: UIViewController {
 
     @objc private func goBack() {
         session.goBack()
+    }
+
+    @objc private func goForward() {
+        session.goForward()
     }
 
     @objc private func reloadPage() {
@@ -367,7 +403,7 @@ final class GPTBrowserViewController: UIViewController {
     private var waitingForPaint = true
     private lazy var retry: UIButton = {
         var cfg = UIButton.Configuration.filled()
-        cfg.title = "重新打开 \(platform.title)"
+        cfg.title = "重新打开 \(platform.shortTitle)"
         cfg.cornerStyle = .capsule
         let b = UIButton(configuration: cfg)
         b.translatesAutoresizingMaskIntoConstraints = false
@@ -417,12 +453,19 @@ final class GPTBrowserViewController: UIViewController {
         guard !active else { return }
         cancelRefresh()
         cancelPendingPrompts(dismissAlert: true)
+        if let modal = activeModalSession {
+            modal.dismiss(animated: false)
+            activeModalSession = nil
+        }
         watch?.cancel()
         watch = nil
         progressHideJob?.cancel()
         progressHideJob = nil
         shell.closeDrawer()
         shell.history.reset()
+        if !platform.usesEnhancedChatSurface {
+            resumeURL = platform.safeResumeURL(from: currentURL)
+        }
         if session.isOpen() {
             geckoView.session = nil
             session.close()
@@ -463,26 +506,144 @@ final class GPTBrowserViewController: UIViewController {
         session.load(platform.homeURL.absoluteString)
     }
 
+    private func toggleDesktopMode() {
+        guard !platform.usesEnhancedChatSurface else { return }
+        prefersDesktopMode.toggle()
+        GPTDesktopModeStore.setPrefersDesktop(prefersDesktopMode, for: platform)
+        shell.prefersDesktopMode = prefersDesktopMode
+        updateUserAgent(for: currentURL)
+        reloadPage()
+    }
+
+    private func toggleKeepAwake() {
+        let next = !MiniIdleTimerCoordinator.shared.isUserKeepAwakeEnabled
+        MiniIdleTimerCoordinator.shared.setUserKeepAwake(next)
+    }
+
+    private func presentQRScanner() {
+        guard platform == .antigravity, presentedViewController == nil else { return }
+        view.endEditing(true)
+        let scanner = AntigravityQRScannerViewController()
+        scanner.modalPresentationStyle = .fullScreen
+        scanner.onPairURL = { [weak self] url in
+            self?.openTrustedURL(url)
+        }
+        present(scanner, animated: true)
+    }
+
+    private func pasteAntigravityLink() {
+        if let raw = UIPasteboard.general.string,
+           let url = AntigravityPairingLink.extract(from: raw) {
+            openTrustedURL(url)
+            return
+        }
+        let alert = UIAlertController(
+            title: "打开 Antigravity 远程配对链接",
+            message: "粘贴桌面端复制的 https://antigravity.google.com/r/... 链接或整段终端输出。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "https://antigravity.google.com/r/..."
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "打开", style: .default) { [weak self] _ in
+            let text = alert.textFields?.first?.text ?? ""
+            guard let self else { return }
+            if let url = AntigravityPairingLink.extract(from: text) {
+                self.openTrustedURL(url)
+            } else {
+                self.presentNotice(title: "无效的配对链接", message: "请确认链接属于 antigravity.google.com。")
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func clearSiteCache() {
+        let host = currentURL.host ?? platform.homeURL.host ?? ""
+        guard !host.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            try? await GeckoStorageController.clearData(
+                forSite: host,
+                flags: GeckoStorageClearFlags.allCaches
+            )
+            guard let self else { return }
+            self.reloadPage()
+            self.presentNotice(
+                title: "已清理 \(host) 缓存",
+                message: "已保留 Google / 平台登录状态，并重新加载页面。"
+            )
+        }
+    }
+
+    private func presentNotice(title: String, message: String?) {
+        guard !view.isHidden, view.window != nil, presentedViewController == nil else { return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
+    }
+
     @objc private func showSettings() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         shell.closeDrawer()
         view.endEditing(true)
-        let alert = UIAlertController(title: "MiniChat " + version, message: currentURL.host ?? platform.title, preferredStyle: .actionSheet)
+        let subtitle = (currentURL.host ?? platform.title)
+            + (platform.usesEnhancedChatSurface ? "" : (prefersDesktopMode ? " · 桌面版" : " · 移动版"))
+        let alert = UIAlertController(title: "MiniChat " + version, message: subtitle, preferredStyle: .actionSheet)
         if let pop = alert.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX - 1, y: view.safeAreaInsets.top + 42, width: 2, height: 2)
+            let anchor = shell.settingsAnchorView
+            pop.sourceView = anchor
+            pop.sourceRect = anchor.bounds
         }
+
+        if platform == .antigravity {
+            alert.addAction(UIAlertAction(title: "返回控制台首页", style: .default) { [weak self] _ in
+                self?.returnHome()
+            })
+            alert.addAction(UIAlertAction(title: "扫码接管对话 / 配对（可选）", style: .default) { [weak self] _ in
+                self?.presentQRScanner()
+            })
+            alert.addAction(UIAlertAction(title: "粘贴远程链接（/r/）", style: .default) { [weak self] _ in
+                self?.pasteAntigravityLink()
+            })
+        }
+
         if shell.canGoBack {
             alert.addAction(UIAlertAction(title: "返回上一页", style: .default) { [weak self] _ in self?.goBack() })
         }
-        if isChat {
-            alert.addAction(UIAlertAction(title: original ? "恢复 MiniChat 界面" : "网站原貌与模型选择", style: .default) { [weak self] _ in
-                guard let self else { return }
-                self.setOriginal(!self.original)
+        if !platform.usesEnhancedChatSurface && shell.canGoForward {
+            alert.addAction(UIAlertAction(title: "前进下一页", style: .default) { [weak self] _ in self?.goForward() })
+        }
+
+        if platform.usesEnhancedChatSurface {
+            if isChat {
+                alert.addAction(UIAlertAction(title: original ? "恢复 MiniChat 界面" : "网站原貌与模型选择", style: .default) { [weak self] _ in
+                    guard let self else { return }
+                    self.setOriginal(!self.original)
+                })
+            }
+            alert.addAction(UIAlertAction(title: platform.title + " 新对话", style: .default) { [weak self] _ in self?.newChat() })
+        } else {
+            if platform != .antigravity {
+                alert.addAction(UIAlertAction(title: "返回 \(platform.shortTitle) 首页", style: .default) { [weak self] _ in
+                    self?.returnHome()
+                })
+            }
+            alert.addAction(UIAlertAction(title: prefersDesktopMode ? "切换为移动版视图" : "切换为桌面版视图", style: .default) { [weak self] _ in
+                self?.toggleDesktopMode()
+            })
+            let keepAwakeOn = MiniIdleTimerCoordinator.shared.isUserKeepAwakeEnabled
+            alert.addAction(UIAlertAction(title: keepAwakeOn ? "保持屏幕常亮：已开启" : "保持屏幕常亮：已关闭", style: .default) { [weak self] _ in
+                self?.toggleKeepAwake()
+            })
+            alert.addAction(UIAlertAction(title: "清理本站缓存（保留登录）", style: .default) { [weak self] _ in
+                self?.clearSiteCache()
             })
         }
-        alert.addAction(UIAlertAction(title: platform.title + " 新对话", style: .default) { [weak self] _ in self?.newChat() })
-        alert.addAction(UIAlertAction(title: "登录 " + platform.title, style: .default) { [weak self] _ in
+
+        alert.addAction(UIAlertAction(title: "登录 " + platform.shortTitle, style: .default) { [weak self] _ in
             guard let self else { return }
             guard self.session.isOpen() else { self.configureSession(); return }
             self.authenticationFlowActive = true
@@ -499,9 +660,9 @@ final class GPTBrowserViewController: UIViewController {
 
     private func resetSitePermissions() {
         GPTSitePermissionStore.clear(platform: platform)
-        let contextId = platform == .gemini ? "gvctx67656d696e69" : nil
+        let contextId = platform.container.sessionContextId
         let targetURLs = Array(Set([currentURL.absoluteString, platform.homeURL.absoluteString]))
-        let title = platform.title
+        let title = platform.shortTitle
         Task { @MainActor [weak self] in
             for uri in targetURLs {
                 if let perms = try? await PermissionDelegate.permissions(
@@ -514,14 +675,10 @@ final class GPTBrowserViewController: UIViewController {
                     }
                 }
             }
-            guard let self, !self.view.isHidden, self.view.window != nil, self.presentedViewController == nil else { return }
-            let notice = UIAlertController(
+            self?.presentNotice(
                 title: "已重置 \(title) 站点权限",
-                message: "下次页面请求相机、麦克风或位置信息时会重新询问。",
-                preferredStyle: .alert
+                message: "下次页面请求相机、麦克风或位置信息时会重新询问。"
             )
-            notice.addAction(UIAlertAction(title: "好", style: .default))
-            self.present(notice, animated: true)
         }
     }
 
@@ -564,7 +721,8 @@ final class GPTBrowserViewController: UIViewController {
     private func updateUserAgent(for url: URL?) {
         let configuration = userAgentPolicy.configuration(
             for: url,
-            geckoVersion: GeckoRuntime.version
+            geckoVersion: GeckoRuntime.version,
+            prefersDesktopMode: prefersDesktopMode
         )
         guard configuration != activeUserAgentConfiguration else { return }
         activeUserAgentConfiguration = configuration
@@ -646,18 +804,20 @@ extension GPTBrowserViewController: NavigationDelegate {
         let previous = currentURL
         currentURL = url
         cancelRefresh()
-        if automaticHistory && previous != url && isChat {
-            original = false
-            automaticHistory = false
-        }
-        if !isChat || platform.startPage(from: previous) != platform.startPage(from: url) {
-            shell.history.reset()
-        }
-        shell.setChat(isChat && !original)
-        if !isChat || original {
-            requestPage()
-        } else {
-            scheduleRefresh()
+        if platform.usesEnhancedChatSurface {
+            if automaticHistory && previous != url && isChat {
+                original = false
+                automaticHistory = false
+            }
+            if !isChat || platform.startPage(from: previous) != platform.startPage(from: url) {
+                shell.history.reset()
+            }
+            shell.setChat(isChat && !original)
+            if !isChat || original {
+                requestPage()
+            } else {
+                scheduleRefresh()
+            }
         }
         updateUserAgent(for: url)
         if policy.completesAuthenticationFlow(url) {
@@ -667,6 +827,10 @@ extension GPTBrowserViewController: NavigationDelegate {
 
     func onCanGoBack(session: GeckoSession, canGoBack: Bool) {
         shell.canGoBack = canGoBack
+    }
+
+    func onCanGoForward(session: GeckoSession, canGoForward: Bool) {
+        shell.canGoForward = canGoForward
     }
 
     func onLoadRequest(session: GeckoSession, request: LoadRequest) async -> AllowOrDeny {
@@ -704,6 +868,43 @@ extension GPTBrowserViewController: NavigationDelegate {
             authenticationFlowActive: authenticationFlowActive
         )
         let url = URL(string: uri)
+        let allowsPopup: Bool
+        if uri.isEmpty || uri == "about:blank" {
+            allowsPopup = platform.supportsPopupSessions
+        } else {
+            allowsPopup = policy.decision(for: url, context: context) == .allowInApp
+        }
+
+        if platform.supportsPopupSessions,
+           allowsPopup,
+           !view.isHidden,
+           view.window != nil,
+           presentedViewController == nil {
+            if policy.beginsAuthenticationFlow(url) {
+                authenticationFlowActive = true
+            }
+            let modal = ModalSessionViewController(
+                platform: platform,
+                initialURL: url,
+                windowId: windowId,
+                device: userAgentPolicy.device,
+                prefersDesktopMode: prefersDesktopMode
+            )
+            activeModalSession = modal
+            modal.onDismissed = { [weak self] in
+                guard let self else { return }
+                self.activeModalSession = nil
+                if self.active && self.session.isOpen() {
+                    self.session.setActive(true)
+                    self.session.setFocused(true)
+                    self.lastOrientation = .unknown
+                    self.syncOrientation()
+                }
+            }
+            present(modal, animated: true)
+            return modal.session
+        }
+
         switch policy.decision(for: url, context: context) {
         case .allowInApp:
             updateUserAgent(for: url)
@@ -761,7 +962,8 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
             return .allow
         case .camera, .microphone, .geolocation:
             let host = ContentPermission.permissionHost(from: permission.uri)
-            if let allowed = GPTSitePermissionStore.decision(platform: platform,
+            if let allowed = GPTSitePermissionStore.decision(
+                platform: platform,
                 for: requestedPermission,
                 host: host
             ) {
@@ -899,8 +1101,8 @@ extension GPTBrowserViewController: PromptDelegate {
             ))
         case .folderUpload(let request):
             let detail = request.directoryName.isEmpty
-                ? "将向 \(platform.title) 上传所选文件夹的内容。"
-                : "将向 \(platform.title) 上传「\(request.directoryName)」文件夹的内容。"
+                ? "将向 \(platform.shortTitle) 上传所选文件夹的内容。"
+                : "将向 \(platform.shortTitle) 上传「\(request.directoryName)」文件夹的内容。"
             return .folderUpload(allowed: await confirm(
                 title: "上传此文件夹？",
                 message: detail,

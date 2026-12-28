@@ -47,6 +47,11 @@ def verify():
                     modes=set(info.get('UISupportedInterfaceOrientations~'+family,info.get('UISupportedInterfaceOrientations',[])))
                     require({'UIInterfaceOrientation'+x for x in ('Portrait','LandscapeLeft','LandscapeRight')} <= modes,
                             'Missing orientation for '+family)
+                schemes=[s for entry in info.get('CFBundleURLTypes',[]) for s in entry.get('CFBundleURLSchemes',[])]
+                require(schemes==['minichat'],'Unexpected URL schemes: '+str(schemes))
+                for perm_key in ('NSCameraUsageDescription','NSPhotoLibraryUsageDescription','NSPhotoLibraryAddUsageDescription'):
+                    require(bool(info.get(perm_key)),'Missing usage description: '+perm_key)
+                require(info.get('UIFileSharingEnabled') is True,'Missing UIFileSharingEnabled')
         for filename,expected in icons():
             data=z.read(APP+filename)
             require(data==expected,'Icon mismatch: '+filename)
@@ -88,7 +93,7 @@ def verify():
         check_layout_support(data)
         require(b'notifyScreenOrientationChanged' in z.read(prefix+'GeckoView'),
                 'Missing GeckoView orientation API')
-        for key in [b'MiniChatSceneDelegate',b'https://gemini.google.com/app',b'MiniChat.lastPlatform',b'PlatformHost',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
+        for key in [b'MiniChatSceneDelegate',b'https://gemini.google.com/app',b'https://antigravity.google.com/',b'https://drive.google.com/drive/my-drive',b'https://photos.google.com/',b'MiniChat.lastPlatform',b'PlatformHost',b'https://chatgpt.com/auth/login',b'https://chatgpt.com/',b'GPTBrowserViewController',FEED.encode().split(b'/download')[0]]:
             require(key in data,'Missing UI feature '+str(key))
         require(b'newTabKeyCommand:' not in data and b'Reynard.BrowserChrome' not in data,'Old UI')
         require('@rpath/GeckoView.framework/GeckoView' in [lib.name for lib in ui.libraries],'No GeckoView link')

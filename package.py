@@ -54,7 +54,11 @@ def check_layout_support(data):
     for marker in (b'ChatDevice', b'keyboardLayoutGuide', b'setFollowsUndockedKeyboard:', b'syncOrientation',
                    b'SurfaceCallback', b'MiniChat.geminiProfileHome', b'MiniChat.skippedUpdateVersion',
                    b'didReceiveMemoryWarning', b'ChatShell', b'HistorySidebar', b'MiniChat:Surface',
-                   b'setShowsMenuAsPrimaryAction:'):
+                   b'setShowsMenuAsPrimaryAction:', b'MiniChatGoogle-', b'minichat-ctx:gvctx67656d696e69',
+                   b'https://antigravity.google.com/', b'https://drive.google.com/drive/my-drive',
+                   b'https://photos.google.com/', b'ModalSessionViewController',
+                   b'AntigravityQRScannerViewController', b'filesInWebKitDirectory',
+                   b'scene:openURLContexts:'):
         require(marker in data,'Recompile the device-aware client, missing '+marker.decode())
 
 def prepare_ui(tag):
@@ -132,7 +136,7 @@ def pack(tag,digest):
             'UISceneConfigurations':{'UIWindowSceneSessionRoleApplication':[
                 {'UISceneConfigurationName':'Default Configuration','UISceneDelegateClassName':'MiniChatSceneDelegate'}]}}
         pl.pop('NSUserActivityTypes',None)
-        pl.pop('CFBundleURLTypes',None)
+        pl['CFBundleURLTypes']=[{'CFBundleURLName':BUNDLE,'CFBundleURLSchemes':['minichat']}]
         helper.update(CFBundleIdentifier=BUNDLE+'.Helper',CFBundleDisplayName='MiniChat Helper')
         for item in (pl,helper):
             item['CFBundleShortVersionString']=version

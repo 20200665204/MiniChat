@@ -1,4 +1,4 @@
-"""Install the isolated Gemini storage and the two scoped chat panel hooks."""
+"""Install the shared Google storage container and the scoped chat panel hooks."""
 from pathlib import Path
 import sys
 ROOT = 'Frameworks/GeckoView.framework/'
@@ -12,13 +12,20 @@ ANCHOR = '    this._settings = initData.settings;'
 CONFIG = '''    // MiniChat: native window names come from GeckoSession.open(windowId:).
     // Only the trusted chrome window is examined, before any page is loaded.
     this._settings = { ...initData.settings };
-    if (window.name.startsWith("MiniChatGemini-")) {
+    const miniGoogleContext =
+      window.name.startsWith("MiniChatGemini-") ||
+      window.name.startsWith("MiniChatGoogle-") ||
+      this._settings.buildIDOverride === "minichat-ctx:gvctx67656d696e69";
+    if (this._settings.buildIDOverride === "minichat-ctx:gvctx67656d696e69") {
+      this._settings.buildIDOverride = null;
+    }
+    if (miniGoogleContext) {
       this._settings.sessionContextId = "gvctx67656d696e69";
       this._settings.unsafeSessionContextId = "gemini";
     }'''
-CHECK = '''    if (window.name.startsWith("MiniChatGemini-") &&
+CHECK = '''    if (miniGoogleContext &&
         browser.getAttribute("geckoViewSessionContextId") !== "gvctx67656d696e69") {
-      throw new Error("MiniChat: missing Gemini container");
+      throw new Error("MiniChat: missing Google container");
     }
 '''
 APPEND = '    window.document.documentElement.appendChild(browser);'

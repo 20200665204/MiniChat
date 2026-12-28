@@ -11,7 +11,8 @@ extension ChatPlatform {
     // Only expose normal chat routes in the native sidebar. Authentication
     // redirects, shared links, private query parameters and assets stay out.
     func chatPath(_ url: URL) -> String? {
-        guard url.scheme == "https", url.host == homeURL.host, url.port == nil,
+        guard usesEnhancedChatSurface,
+              url.scheme == "https", url.host == homeURL.host, url.port == nil,
               url.user == nil, url.password == nil,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
         else { return nil }
@@ -28,7 +29,8 @@ extension ChatPlatform {
     }
 
     func threadURL(_ url: URL, on page: URL) -> URL? {
-        guard let path = chatPath(url), chatPath(page) != nil,
+        guard usesEnhancedChatSurface,
+              let path = chatPath(url), chatPath(page) != nil,
               startPage(from: url) == startPage(from: page) else { return nil }
         if self == .chatGPT {
             guard path.contains("/c/") else { return nil }
@@ -37,6 +39,7 @@ extension ChatPlatform {
     }
 
     func links(_ rows: [[String: String]], on page: URL) -> [ChatLink] {
+        guard usesEnhancedChatSurface else { return [] }
         var seen = Set<URL>()
         return rows.prefix(150).compactMap { item in
             guard let raw = item["url"], let url = URL(string: raw),
@@ -159,6 +162,131 @@ extension ChatPlatform {
         } else if defaults.string(forKey: Self.profileKey) != base.path {
             defaults.set(base.path, forKey: Self.profileKey)
         }
+    }
+
+    // Safe in-memory restoration target after LRU or memory-pressure suspension.
+    // Strips queries and fragments so tokens or private params are never retained.
+    func safeResumeURL(from page: URL?) -> URL {
+        guard !usesEnhancedChatSurface, let page,
+              GPTNavigationPolicy(self).isPrimaryHost(page),
+              page.port == nil, page.user == nil, page.password == nil,
+              var components = URLComponents(url: page, resolvingAgainstBaseURL: false) else {
+            return initialURL()
+        }
+        components.query = nil
+        components.fragment = nil
+        return components.url ?? homeURL
+    }
+}
+
+enum AntigravityPairingLink {
+    // Accept raw QR content or pasted terminal lines containing an
+    // antigravity.google.com or antigravity.google remote-control link.
+    static func extract(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let pattern = #"https://antigravity\.google(?:\.com)?(?:/[^\s"'<>]*)?"#
+        guard let range = trimmed.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+
+        var candidate = String(trimmed[range])
+        while let last = candidate.last, ".,;)]}".contains(last) {
+            candidate.removeLast()
+        }
+
+        guard let url = URL(string: candidate),
+              url.scheme?.lowercased() == "https",
+              url.port == nil,
+              url.user == nil,
+              url.password == nil,
+              let host = url.host?.lowercased(),
+              host == "antigravity.google.com" || host == "antigravity.google",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+
+        // Normalize short antigravity.google /r/ or /remote/ handoff links onto
+        // the web dashboard origin while keeping any pairing query intact.
+        if host == "antigravity.google" {
+            let path = components.path.lowercased()
+            if path == "/r" || path.hasPrefix("/r/") || path == "/remote" || path.hasPrefix("/remote/") {
+                components.host = "antigravity.google.com"
+            }
+        }
+        return components.url
+    }
+}
+
+struct MiniDeepLink: Equatable {
+    let platform: ChatPlatform
+    let targetURL: URL?
+
+    // Supported formats:
+    // - minichat://open/<slug>[?url=<https-url>]
+    // - minichat://<slug>[?url=<https-url>]
+    static func parse(_ url: URL) -> MiniDeepLink? {
+        guard url.scheme?.lowercased() == "minichat",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let host = (components.host ?? "").lowercased()
+        let pathParts = components.path
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+
+        let slug: String?
+        if host == "open" {
+            slug = pathParts.first
+        } else if !host.isEmpty {
+            slug = host
+        } else {
+            slug = pathParts.first
+        }
+
+        guard let slug, let platform = ChatPlatform.fromSlug(slug) else {
+            return nil
+        }
+
+        let rawTarget = components.queryItems?.first(where: { $0.name == "url" })?.value
+        var resolvedTarget: URL?
+        if let rawTarget, !rawTarget.isEmpty {
+            if platform == .antigravity, let pairing = AntigravityPairingLink.extract(from: rawTarget) {
+                resolvedTarget = pairing
+            } else if let candidate = URL(string: rawTarget),
+                      GPTNavigationPolicy(platform).isPrimaryHost(candidate),
+                      candidate.port == nil, candidate.user == nil, candidate.password == nil {
+                resolvedTarget = candidate
+            }
+        }
+
+        return MiniDeepLink(platform: platform, targetURL: resolvedTarget)
+    }
+}
+
+struct SessionPoolTracker: Equatable {
+    let capacity: Int
+    private(set) var activeOrder: [ChatPlatform] = []
+
+    init(capacity: Int = 2) {
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func activate(_ platform: ChatPlatform) -> [ChatPlatform] {
+        activeOrder.removeAll { $0 == platform }
+        activeOrder.insert(platform, at: 0)
+        guard activeOrder.count > capacity else { return [] }
+        let evicted = Array(activeOrder[capacity...])
+        activeOrder.removeSubrange(capacity...)
+        return evicted
+    }
+
+    mutating func evictBackground(keeping current: ChatPlatform?) -> [ChatPlatform] {
+        let evicted = activeOrder.filter { $0 != current }
+        activeOrder = current.map { [$0] } ?? []
+        return evicted
     }
 }
 

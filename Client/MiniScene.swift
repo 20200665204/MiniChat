@@ -1,4 +1,4 @@
-// MiniChat • GPL-3.0. One window with two persistent provider sessions.
+// MiniChat • GPL-3.0. One window with container-isolated web app sessions.
 import UIKit
 import GeckoView
 
@@ -10,9 +10,17 @@ public final class MiniScene: UIResponder, UIWindowSceneDelegate {
         guard let ws = scene as? UIWindowScene else { return }
         let win = UIWindow(windowScene: ws)
         win.backgroundColor = .systemBackground
-        win.rootViewController = PlatformHost()
+        let host = PlatformHost()
+        if let incomingURL = connectionOptions.urlContexts.first?.url {
+            host.handleDeepLink(incomingURL)
+        }
+        win.rootViewController = host
         window = win
         win.makeKeyAndVisible()
+    }
+    public func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        guard let incomingURL = URLContexts.first?.url else { return }
+        (window?.rootViewController as? PlatformHost)?.handleDeepLink(incomingURL)
     }
     public func sceneDidBecomeActive(_ scene: UIScene) {
         (window?.rootViewController as? PlatformHost)?.activate(true)

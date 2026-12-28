@@ -1,5 +1,5 @@
 {
-  "shell": "1.5.0",
-  "buildRevision": 7,
-  "localizedDescription": "修复网页弹窗挂起与下载取消流泄漏，增加内存警告后台会话回收，补齐 Google 登录 UA 与中文附件名支持，升级多图选择并新增重置站点权限。"
+  "shell": "2.0.0",
+  "buildRevision": 8,
+  "localizedDescription": "升级为低版本 iOS 现代应用容器：新增 Antigravity（同 Google 账号直连云端与远程电脑，含单层模态 OAuth 子窗与可选扫码/粘贴 /r/ 接管）、Google 云端硬盘（文件夹上传）与 Google 相册（原图上传 + 一键存系统相册），与 Gemini 共享 Google 容器免重复登录；新增 iPhone/iPad 自适应顶栏与全宽显示、桌面版切换、LRU 内存池与 minichat:// 快捷启动。"
 }

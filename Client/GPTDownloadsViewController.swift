@@ -1,4 +1,5 @@
 // Derived from GPT-13 fcf6960. Modified by MiniChat, GPL-3.0. See NOTICE.md.
+import Photos
 import UIKit
 
 @MainActor
@@ -7,10 +8,11 @@ final class GPTDownloadsViewController: UITableViewController {
     private var items: [GPTDownloadItem] = []
     private let emptyLabel: UILabel = {
         let label = UILabel()
-        label.text = "暂无下载"
+        label.text = "暂无下载\n已下载文件也可在系统「文件」→ MiniChat → Downloads 中查看"
         label.textAlignment = .center
         label.textColor = .secondaryLabel
-        label.font = .preferredFont(forTextStyle: .body)
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.numberOfLines = 0
         return label
     }()
 
@@ -60,6 +62,10 @@ final class GPTDownloadsViewController: UITableViewController {
         items.count
     }
 
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        items.isEmpty ? nil : "所有已完成文件保存在系统「文件」App → MiniChat → Downloads。"
+    }
+
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -103,12 +109,24 @@ final class GPTDownloadsViewController: UITableViewController {
         let item = items[indexPath.row]
         guard item.state == .completed, let fileURL = item.fileURL else { return }
 
-        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = tableView
-            popover.sourceRect = tableView.rectForRow(at: indexPath)
+        if item.isImageMedia || item.isVideoMedia {
+            let sheet = UIAlertController(title: item.fileName, message: nil, preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: "保存到系统相册", style: .default) { [weak self] _ in
+                self?.saveToPhotos(fileURL: fileURL, isVideo: item.isVideoMedia)
+            })
+            sheet.addAction(UIAlertAction(title: "分享 / 存到“文件”", style: .default) { [weak self] _ in
+                self?.share(fileURL: fileURL, at: indexPath)
+            })
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = tableView
+                popover.sourceRect = tableView.rectForRow(at: indexPath)
+            }
+            present(sheet, animated: true)
+            return
         }
-        present(activity, animated: true)
+
+        share(fileURL: fileURL, at: indexPath)
     }
 
     override func tableView(
@@ -122,6 +140,55 @@ final class GPTDownloadsViewController: UITableViewController {
             finish(true)
         }
         return UISwipeActionsConfiguration(actions: [action])
+    }
+
+    private func share(fileURL: URL, at indexPath: IndexPath) {
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = tableView
+            popover.sourceRect = tableView.rectForRow(at: indexPath)
+        }
+        present(activity, animated: true)
+    }
+
+    private func saveToPhotos(fileURL: URL, isVideo: Bool) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor [weak self] in
+                    self?.presentNotice(
+                        title: "无法写入相册",
+                        message: "请在系统设置中允许 MiniChat 添加照片权限。"
+                    )
+                }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                if isVideo {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+                } else {
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: fileURL)
+                }
+            }) { [weak self] success, error in
+                Task { @MainActor [weak self] in
+                    if success {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        self?.presentNotice(title: "已保存到系统相册", message: nil)
+                    } else {
+                        self?.presentNotice(
+                            title: "保存失败",
+                            message: error?.localizedDescription ?? "此媒体格式暂不支持直接写入系统相册，可通过分享菜单保存。"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func presentNotice(title: String, message: String?) {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
     }
 
     @objc private func downloadsDidChange() {
@@ -154,12 +221,12 @@ final class GPTDownloadsViewController: UITableViewController {
     }
 
     private func iconName(for item: GPTDownloadItem) -> String {
+        if item.isImageMedia { return "photo" }
+        if item.isVideoMedia { return "film" }
         guard let mimeType = item.mimeType?.lowercased() else { return "doc" }
-        if mimeType.hasPrefix("image/") { return "photo" }
-        if mimeType.hasPrefix("video/") { return "film" }
         if mimeType.hasPrefix("audio/") { return "waveform" }
         if mimeType == "application/pdf" { return "doc.richtext" }
-        if mimeType.contains("zip") || mimeType.contains("archive") { return "archivebox" }
+        if mimeType.contains("zip") || mimeType.contains("archive") || mimeType.contains("gzip") { return "archivebox" }
         return "doc"
     }
 

@@ -38,7 +38,10 @@ final class GPTFilePicker: NSObject {
     private weak var presenter: UIViewController?
     private var continuation: CheckedContinuation<[String: Any]?, Never>?
     private var allowsMultipleSelection = false
+    private var isFolderMode = false
     private var mimeTypes: [String] = []
+    private var anchorRect: CGRect?
+    private var stagingOverlay: UIView?
 
     nonisolated static func cleanupStaleUploads(maxAge: TimeInterval = 24 * 3600) {
         let fm = FileManager.default
@@ -70,15 +73,22 @@ final class GPTFilePicker: NSObject {
         }
         self.presenter = presenter
         allowsMultipleSelection = request.mode == "multiple"
+        isFolderMode = request.mode == "folder"
         mimeTypes = request.mimeTypes
+        anchorRect = request.anchor.rect
 
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
-            presentSourceMenu()
+            if isFolderMode {
+                presentDocumentPicker()
+            } else {
+                presentSourceMenu()
+            }
         }
     }
 
     func cancel() {
+        hideStagingOverlay()
         presenter?.presentedViewController?.dismiss(animated: false)
         finish(nil)
     }
@@ -107,12 +117,16 @@ final class GPTFilePicker: NSObject {
 
         if let popover = alert.popoverPresentationController {
             popover.sourceView = presenter.view
-            popover.sourceRect = CGRect(
-                x: presenter.view.bounds.midX,
-                y: presenter.view.bounds.maxY,
-                width: 1,
-                height: 1
-            )
+            if let rect = anchorRect, !rect.isEmpty, presenter.view.bounds.intersects(rect) {
+                popover.sourceRect = rect
+            } else {
+                popover.sourceRect = CGRect(
+                    x: presenter.view.bounds.midX,
+                    y: presenter.view.bounds.maxY - 24,
+                    width: 1,
+                    height: 1
+                )
+            }
             popover.delegate = self
         }
         presenter.present(alert, animated: true)
@@ -123,9 +137,14 @@ final class GPTFilePicker: NSObject {
             finish(nil)
             return
         }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        let picker: UIDocumentPickerViewController
+        if isFolderMode {
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        } else {
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+            picker.allowsMultipleSelection = allowsMultipleSelection
+        }
         picker.delegate = self
-        picker.allowsMultipleSelection = allowsMultipleSelection
         picker.presentationController?.delegate = self
         presenter.present(picker, animated: true)
     }
@@ -137,13 +156,19 @@ final class GPTFilePicker: NSObject {
         }
         var configuration = PHPickerConfiguration()
         configuration.selectionLimit = allowsMultipleSelection ? 0 : 1
+        // Preserve original HEIC / RAW / video assets whenever possible instead of forcing re-encoding.
+        configuration.preferredAssetRepresentationMode = .current
         let normalized = mimeTypes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
         if !normalized.isEmpty {
-            if normalized.allSatisfy({ $0.hasPrefix("image/") }) {
+            let hasImages = normalized.contains { $0.hasPrefix("image/") || $0 == "*/*" }
+            let hasVideos = normalized.contains { $0.hasPrefix("video/") || $0 == "*/*" }
+            if hasImages && !hasVideos {
                 configuration.filter = .images
-            } else if normalized.allSatisfy({ $0.hasPrefix("video/") }) {
+            } else if hasVideos && !hasImages {
                 configuration.filter = .videos
+            } else if hasImages && hasVideos {
+                configuration.filter = .any(of: [.images, .videos])
             }
         }
         let picker = PHPickerViewController(configuration: configuration)
@@ -162,6 +187,56 @@ final class GPTFilePicker: NSObject {
         picker.sourceType = .camera
         picker.presentationController?.delegate = self
         presenter.present(picker, animated: true)
+    }
+
+    private func showStagingOverlay(_ text: String) {
+        guard let hostView = presenter?.view, stagingOverlay == nil else { return }
+        let overlay = UIView()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+
+        let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.layer.cornerRadius = 16
+        card.clipsToBounds = true
+
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.textColor = .label
+        label.numberOfLines = 2
+        label.textAlignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        card.contentView.addSubview(stack)
+        overlay.addSubview(card)
+        hostView.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: hostView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: hostView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
+            card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            card.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, constant: -48),
+            stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -18),
+            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -22),
+        ])
+        stagingOverlay = overlay
+    }
+
+    private func hideStagingOverlay() {
+        stagingOverlay?.removeFromSuperview()
+        stagingOverlay = nil
     }
 
     nonisolated private static func makeStagingDirectory() -> URL {
@@ -187,6 +262,64 @@ final class GPTFilePicker: NSObject {
             try FileManager.default.copyItem(at: source, to: destination)
             return destination.path
         } catch {
+            return nil
+        }
+    }
+
+    nonisolated private static func sanitizeFolderName(_ name: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:\n\0")
+        let joined = name.components(separatedBy: invalid).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? "Folder" : joined
+    }
+
+    nonisolated private static func mimeType(for fileURL: URL) -> String {
+        let ext = fileURL.pathExtension
+        if !ext.isEmpty, let type = UTType(filenameExtension: ext), let mime = type.preferredMIMEType {
+            return mime
+        }
+        return "application/octet-stream"
+    }
+
+    nonisolated private static func stageFolderSync(from sourceURL: URL) -> [String: Any]? {
+        Self.cleanupStaleUploads()
+        let root = Self.makeStagingDirectory()
+        let fm = FileManager.default
+        let folderName = sanitizeFolderName(sourceURL.lastPathComponent)
+        let destination = root.appendingPathComponent(folderName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let accessed = sourceURL.startAccessingSecurityScopedResource()
+            defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+            try fm.copyItem(at: sourceURL, to: destination)
+
+            let enumerator = fm.enumerator(
+                at: destination,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )
+            var entries: [[String: Any]] = []
+            let prefix = destination.path + "/"
+            while let fileURL = enumerator?.nextObject() as? URL {
+                let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+                guard values?.isRegularFile == true else { continue }
+                let relative = fileURL.path.hasPrefix(prefix)
+                    ? String(fileURL.path.dropFirst(prefix.count))
+                    : fileURL.lastPathComponent
+                entries.append([
+                    "filePath": fileURL.path,
+                    "relativePath": folderName + "/" + relative,
+                    "name": fileURL.lastPathComponent,
+                    "type": mimeType(for: fileURL),
+                    "lastModified": (values?.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000.0,
+                ])
+            }
+            return [
+                "files": [destination.path],
+                "filesInWebKitDirectory": entries,
+            ]
+        } catch {
+            try? fm.removeItem(at: root)
             return nil
         }
     }
@@ -221,21 +354,44 @@ final class GPTFilePicker: NSObject {
         return ids.first
     }
 
-    private func stage(urls: [URL]) -> [String: Any]? {
-        Self.cleanupStaleUploads()
-        let root = Self.makeStagingDirectory()
-        let allocator = UploadNameAllocator()
-        do {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            var paths: [String] = []
-            for source in urls {
-                if let path = Self.copyIntoStaging(source: source, root: root, fallbackExtension: nil, allocator: allocator) {
-                    paths.append(path)
+    private func stageDocuments(urls: [URL]) {
+        guard !urls.isEmpty else {
+            finish(nil)
+            return
+        }
+        if isFolderMode, let folderURL = urls.first {
+            showStagingOverlay("正在准备文件夹…")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Self.stageFolderSync(from: folderURL)
+                DispatchQueue.main.async { [weak self] in
+                    self?.hideStagingOverlay()
+                    self?.finish(result)
                 }
             }
-            return paths.isEmpty ? nil : ["files": paths]
-        } catch {
-            return nil
+            return
+        }
+
+        if urls.count > 1 {
+            showStagingOverlay("正在准备 \(urls.count) 个文件…")
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            Self.cleanupStaleUploads()
+            let root = Self.makeStagingDirectory()
+            let allocator = UploadNameAllocator()
+            var result: [String: Any]?
+            if (try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)) != nil {
+                var paths: [String] = []
+                for source in urls {
+                    if let path = Self.copyIntoStaging(source: source, root: root, fallbackExtension: nil, allocator: allocator) {
+                        paths.append(path)
+                    }
+                }
+                if !paths.isEmpty { result = ["files": paths] }
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.hideStagingOverlay()
+                self?.finish(result)
+            }
         }
     }
 
@@ -257,11 +413,13 @@ final class GPTFilePicker: NSObject {
             finish(nil)
             return
         }
+        showStagingOverlay(results.count > 1 ? "正在准备 \(results.count) 项媒体…" : "正在准备媒体…")
         Self.cleanupStaleUploads()
         let root = Self.makeStagingDirectory()
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         } catch {
+            hideStagingOverlay()
             finish(nil)
             return
         }
@@ -317,12 +475,14 @@ final class GPTFilePicker: NSObject {
             let paths = staged.sorted { $0.0 < $1.0 }.map(\.1)
             lock.unlock()
             Task { @MainActor [weak self] in
+                self?.hideStagingOverlay()
                 self?.finish(paths.isEmpty ? nil : ["files": paths])
             }
         }
     }
 
     private func finish(_ result: [String: Any]?) {
+        hideStagingOverlay()
         guard let continuation else { return }
         self.continuation = nil
         continuation.resume(returning: result)
@@ -350,7 +510,7 @@ extension GPTFilePicker: UIDocumentPickerDelegate {
         didPickDocumentsAt urls: [URL]
     ) {
         Task { @MainActor [weak self] in
-            self?.finish(self?.stage(urls: urls))
+            self?.stageDocuments(urls: urls)
         }
     }
 
@@ -377,9 +537,9 @@ extension GPTFilePicker: UIImagePickerControllerDelegate, UINavigationController
         Task { @MainActor [weak self] in
             picker.dismiss(animated: true)
             if let mediaURL {
-                self?.finish(self?.stage(urls: [mediaURL]))
+                self?.stageDocuments(urls: [mediaURL])
             } else if let imageURL {
-                self?.finish(self?.stage(urls: [imageURL]))
+                self?.stageDocuments(urls: [imageURL])
             } else if let image {
                 self?.finish(self?.stage(image: image))
             } else {

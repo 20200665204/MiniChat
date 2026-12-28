@@ -2,16 +2,16 @@
 
 # MiniChat
 
-适用于 TrollStore 的非官方 ChatGPT 和 Gemini 网页客户端。通过 [Reynard](https://github.com/minh-ton/reynard-browser) 和 Gecko 直接连接 [ChatGPT](https://chatgpt.com/) 和 [Gemini](https://gemini.google.com/app)。本项目与 OpenAI、Google、Mozilla 和 Reynard 作者没有隶属关系。图标中的标志用于说明支持的平台，相关商标归各自权利人所有。
+适用于 TrollStore 的低版本 iOS 现代 Web 应用容器。通过 [Reynard](https://github.com/minh-ton/reynard-browser) 和 Gecko 引擎，在 iOS 15 / iPadOS 16 上提供 **ChatGPT**、**Gemini**、**Antigravity**、**Google 云端硬盘** 与 **Google 相册** 的近原生体验。本项目与 OpenAI、Google、Mozilla 和 Reynard 作者没有隶属关系。图标中的标志用于说明支持的平台，相关商标归各自权利人所有。
 
 [下载 MiniChat.tipa](https://github.com/20200665204/MiniChat/releases/latest/download/MiniChat.tipa) · [版本和 SHA-256](https://github.com/20200665204/MiniChat/releases/latest) · [构建状态](https://github.com/20200665204/MiniChat/actions)
 
 ### 安装与使用
 
 - 面向 iPhone 13 mini（iOS 15.6.1）和 iPad mini 6（iPadOS 16.6）。这是实验构建，尚未完成这两款设备的真机验证。
-- **0.26.107** 沿用原生顶部栏与双平台隔离架构，重点修复网页弹窗取消/关闭挂起、下载取消后后台读取未停止及中文附件名解析问题；新增内存紧张时优先回收隐藏平台会话、照片多选上传与「重置站点权限」入口，并补全 Google 各区域登录页的 UA 兼容策略。
-- 轻点当前平台名称切换 ChatGPT / Gemini。iPhone 点左上角或从左边缘向右滑打开历史，在右上角新建对话。横屏仍用手机标识，网页在安全区域内居中，最宽 599 点。
-- iPad 使用平板标识。可用宽度达到 900 点时默认左右分栏，侧栏顶部可收起或新建对话。竖屏和窄窗口用抽屉，内容宽度随窗口变化。
+- **0.26.108** 升级为低版本 iOS 现代应用容器（`shell 2.0.0`）：在完整保留 ChatGPT / Gemini 原有体验的基础上，新增 **Antigravity**（贴近最新 Antigravity Mobile iOS 手机端交互：同 Google 账号直连云端代理与已开启 Remote Control 的电脑，首页直达控制台，菜单内提供可选扫码/粘贴 `/r/` 快捷接管对话及单层模态 OAuth/Drive Picker 子窗口）、**Google 云端硬盘**（支持文件夹上传、Docs/Sheets/Slides 在线预览与系统「文件」App 共享）与 **Google 相册**（支持保留原图/原视频上传、下载后一键保存到系统相册）；与 Gemini 共享持久化 Google 容器免重复登录，新增 iPhone/iPad 自适应顶栏与全宽显示、按应用切换桌面版/移动版、保持屏幕常亮、单站清缓存、LRU 双会话内存池与 `minichat://` 快捷启动。
+- 轻点顶部应用名称可按分组切换 **ChatGPT / Gemini / Antigravity / Google 云端硬盘 / Google 相册**。ChatGPT 与 Gemini 保持原有增强聊天外壳（iPhone 左滑/点左上角打开历史，横屏阅读区最宽 599 点；iPad 宽屏 ≥900 点左右分栏）。Antigravity、Google 云端硬盘与 Google 相册使用纯净应用外壳，在 iPhone 横屏与 iPad 上均解除 599 点限制全宽显示；iPad 宽屏顶栏自动展开前进与移动/桌面版快捷按钮，左边缘右滑可返回上一页。
+- **主屏独立图标快捷启动**：配合 iOS「快捷指令」打开 URL，支持 `minichat://open/chatgpt`、`minichat://open/gemini`、`minichat://open/antigravity`（可选 `?url=https%3A%2F%2Fantigravity.google.com%2Fr%2F...`）、`minichat://open/drive`、`minichat://open/photos`，无需安装多份 GeckoView 即可在主屏一键直达对应应用。
 - 历史栏显示当前网站侧栏已加载的对话，最多 150 条，支持置顶与按月分组。搜索只筛选这些标题。下拉可重新读取并在同步完成后结束刷新动画。看到「正在同步网站历史」时请稍等。侧栏样式隐藏时保留布局盒模型以提高列表挂载率，仍读不到时恢复网站控件，并在能识别历史按钮时尝试展开。也可以随时点「查看网站历史」。
 - 自动切到网站历史后，进入另一条对话会尝试恢复 MiniChat 界面。也可点右上角「…」→「恢复 MiniChat 界面」。如果 iPad 正在用停靠键盘输入，自动同步不会强行切换网页布局。
 - 重开时，ChatGPT 先访问首页，Gemini 优先使用上次识别出的账号入口。仅保存类似 `/u/1/app` 的入口路径，不保存会话链接或密码。账号是否需要重新验证由网站决定，侧栏暂时为空并不代表已退出登录。
@@ -19,9 +19,9 @@
 - 用 TrollStore 打开 `MiniChat.tipa`。独立应用 ID 为 `io.github.minichat.focus`。无需删除官方 ChatGPT 或 Reynard。首次使用需登录网页版。
 - **0.26.103 起**，先在多任务界面关闭旧版，用 TrollStore 覆盖安装。不要卸载旧版。首次默认打开 ChatGPT，原有 ChatGPT 网站数据继续沿用。
 - 首次打开 Gemini 后，在官网点「登录」，或打开「账户与设置」→「登录 Gemini」。两个平台可以分别使用不同账号。应用不会代填账号、读取密码或把登录凭证同步到另一台设备。
-- 两个页面按需创建。只要系统没有发出内存警告回收隐藏页面，来回切换不会重新加载；收到系统内存警告时会优先释放当前未显示的后台平台会话以降低闪退风险。应用重新启动时打开上次平台的首页，网站可能要求重新验证。切换不会自动复制对话，两个站点的记录由各自账号管理。下载列表在应用内共用。
-- 从侧栏底部「账户与设置」或右上角「…」进入菜单，能看到当前域名、登录、刷新、重置站点权限、下载和更新入口。点「网站原貌与模型选择」可恢复官网控件，再点「…」→「恢复 MiniChat 界面」切回。Google 登录可能要求额外验证或限制浏览器。
-- Gemini 使用单独持久的 GeckoView 存储上下文。ChatGPT 保留此前的默认上下文。首次加载会有初始化时间，若超过 18 秒未收到内容绘制回调，会出现重试入口。
+- 最多同时保活 2 个活跃页面会话（LRU 内存池）；切换第 3 个应用或收到系统内存警告时自动回收最久未用的后台会话，并在重新切回时恢复非聊天应用的安全同源路径（不保留敏感查询参数）。下载列表在应用内共用，已完成文件同时暴露在系统「文件」→ MiniChat → Downloads。
+- 从侧栏底部「账户与设置」或右上角「…」进入菜单，可切换桌面版/移动版、保持屏幕常亮、清理本站缓存（保留登录态）、重置站点权限、查看下载和更新；在 Antigravity 下登录同 Google 账号即可直连云端与电脑，也可按需在菜单里扫码或粘贴 `/r/` 链接快速接管指定会话。
+- Gemini、Antigravity、Google 云端硬盘与 Google 相册共享同一个持久化 GeckoView Google 存储上下文（`gvctx67656d696e69`），覆盖安装旧版后无需重新登录；ChatGPT 保留原有默认上下文。首次加载会有初始化时间，若超过 18 秒未收到内容绘制回调，会出现重试入口。
 - 在网页模型选择器中选择账户可用的模型。订阅和历史沿用同一账号与工作区。无需 API Key。本项目没有自己的对话中转或登录服务器。
 - 保留上游的媒体和文件处理，实际语音、相机、下载与网站登录兼容性需实测。不能保证原生专有的屏幕共享、后台语音、推送、实时视频或将来的所有功能。
 - **信任边界**：TrollStore 版沿用上游用于 JIT 等功能的高权限，包括非沙盒访问权限。只安装自己信任的版本，见 [上游说明](https://github.com/minh-ton/reynard-browser/issues/130)。静态校验不能代替安全审计。

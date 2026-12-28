@@ -23,7 +23,8 @@ enum ChatDevice {
     // A drawer overlays the page without changing its viewport.
     @MainActor
     func constrain(_ page: ChatView, inside column: ChatGuide,
-                   header: ChatView, keyboard: ChatGuide) {
+                   header: ChatView, keyboard: ChatGuide,
+                   constrainPhoneWidth: Bool = true) {
         let fill = page.widthAnchor.constraint(equalTo: column.widthAnchor)
         let rest = page.bottomAnchor.constraint(equalTo: column.bottomAnchor)
         fill.priority = .defaultHigh
@@ -40,7 +41,7 @@ enum ChatDevice {
             page.bottomAnchor.constraint(lessThanOrEqualTo: keyboard.topAnchor),
             rest
         ]
-        if self == .phone {
+        if self == .phone && constrainPhoneWidth {
             constraints.append(page.widthAnchor.constraint(lessThanOrEqualToConstant: 599))
         }
         NSLayoutConstraint.activate(constraints)

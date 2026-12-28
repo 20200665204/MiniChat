@@ -1,4 +1,5 @@
 import Foundation
+
 let policy = GPTNavigationPolicy()
 func check(_ raw: String, _ expected: GPTNavigationDecision, from: URL? = nil, tap: Bool = false, login: Bool = false) {
     let context = GPTNavigationContext(isTopLevel: true, target: .current, hasUserGesture: tap,
@@ -36,15 +37,76 @@ gem("https://gemini.google.com.fake.example", .deny)
 gem("https://accounts.google.com.fake.example", .deny, from: first)
 gem("https://accounts.google.com/", .deny, from: URL(string: "https://example.org")!)
 check(first.absoluteString, .openExternally, tap: true)
+
+// Antigravity, Google Drive & Google Photos policies
+let antigravity = GPTNavigationPolicy(.antigravity)
+func agy(_ raw: String, _ expected: GPTNavigationDecision, from: URL? = nil, tap: Bool = false, login: Bool = false) {
+    let context = GPTNavigationContext(isTopLevel: true, target: .current, hasUserGesture: tap,
+                                      isRedirect: !tap, triggerURL: from, authenticationFlowActive: login)
+    precondition(antigravity.decision(for: URL(string: raw), context: context) == expected, "antigravity: " + raw)
+}
+let agyHome = ChatPlatform.antigravity.homeURL
+precondition(agyHome.absoluteString == "https://antigravity.google.com/")
+agy(agyHome.absoluteString, .allowInApp)
+agy("https://antigravity.google.com/r/devbox-swift?p=c%2F123", .allowInApp)
+agy("https://antigravity.google/r/devbox-swift", .allowInApp)
+agy("https://accounts.google.com/v3/signin", .allowInApp, from: agyHome)
+agy("https://github.com/login/oauth/authorize?client_id=abc", .allowInApp, from: agyHome)
+agy("https://github.com/apps/google-antigravity/installations/new", .allowInApp, from: agyHome)
+agy("https://github.com/20200665204/MiniChat", .openExternally, from: agyHome, tap: true)
+agy("https://docs.google.com/picker", .allowInApp, from: agyHome)
+agy("https://drive.google.com/drive/my-drive", .allowInApp, from: agyHome)
+agy("https://demo.cloud.run/", .openExternally, from: agyHome, tap: true)
+agy("https://antigravity.google.com.evil.example/", .deny, from: agyHome)
+
+let drive = GPTNavigationPolicy(.googleDrive)
+func drv(_ raw: String, _ expected: GPTNavigationDecision, from: URL? = nil, tap: Bool = false, login: Bool = false) {
+    let context = GPTNavigationContext(isTopLevel: true, target: .current, hasUserGesture: tap,
+                                      isRedirect: !tap, triggerURL: from, authenticationFlowActive: login)
+    precondition(drive.decision(for: URL(string: raw), context: context) == expected, "drive: " + raw)
+}
+let drvHome = ChatPlatform.googleDrive.homeURL
+drv(drvHome.absoluteString, .allowInApp)
+drv("https://docs.google.com/document/d/abc/edit", .allowInApp, from: drvHome)
+drv("https://sheets.google.com/spreadsheets/d/abc", .allowInApp, from: drvHome)
+drv("https://slides.google.com/presentation/d/abc", .allowInApp, from: drvHome)
+drv("https://drive.usercontent.google.com/download?id=123", .allowInApp, from: drvHome)
+drv("https://accounts.google.com/ServiceLogin", .allowInApp, from: drvHome)
+drv("https://example.org", .openExternally, from: drvHome, tap: true)
+
+let photos = GPTNavigationPolicy(.googlePhotos)
+func pho(_ raw: String, _ expected: GPTNavigationDecision, from: URL? = nil, tap: Bool = false, login: Bool = false) {
+    let context = GPTNavigationContext(isTopLevel: true, target: .current, hasUserGesture: tap,
+                                      isRedirect: !tap, triggerURL: from, authenticationFlowActive: login)
+    precondition(photos.decision(for: URL(string: raw), context: context) == expected, "photos: " + raw)
+}
+let phoHome = ChatPlatform.googlePhotos.homeURL
+pho(phoHome.absoluteString, .allowInApp)
+pho("https://lh3.googleusercontent.com/pw/sample", .allowInApp, from: phoHome)
+pho("https://video-downloads.googleusercontent.com/sample", .allowInApp, from: phoHome)
+pho("https://accounts.google.com/v3/signin", .allowInApp, from: phoHome)
+pho("https://photos.google.com.evil.example/", .deny, from: phoHome)
+print("PASS: Antigravity, Google Drive and Google Photos navigation allowlists, OAuth and picker boundaries")
+
 let suite = "test." + UUID().uuidString
 let defaults = UserDefaults(suiteName: suite)!
 precondition(ChatPlatform.restored(in: defaults) == .chatGPT)
-for platform in [ChatPlatform.gemini, .chatGPT, .gemini] {
+for platform in ChatPlatform.allCases {
     defaults.set(platform.rawValue, forKey: ChatPlatform.lastKey)
     precondition(ChatPlatform.restored(in: defaults) == platform)
-    let prefix = platform == .chatGPT ? "MiniChatGPT-" : "MiniChatGemini-"
+    let prefix: String
+    switch platform {
+    case .chatGPT: prefix = "MiniChatGPT-"
+    case .gemini: prefix = "MiniChatGemini-"
+    case .antigravity, .googleDrive, .googlePhotos: prefix = "MiniChatGoogle-"
+    }
     precondition(platform.windowID().hasPrefix(prefix))
     precondition(platform.windowID() != platform.windowID())
+    if platform == .chatGPT {
+        precondition(platform.container == .default && platform.container.sessionContextId == nil)
+    } else {
+        precondition(platform.container == .google && platform.container.sessionContextId == "gvctx67656d696e69")
+    }
 }
 for flag in [false, true] {
     defaults.set(flag, forKey: "MiniChat.didReachHome")
@@ -62,16 +124,56 @@ for invalid in ["/u/1/app/secret", "//invalid.com/u/2/app", "/u/1/app?key=1", "/
 }
 provider.rememberHome(nil, in: defaults)
 precondition(defaults.string(forKey: "MiniChat.geminiProfileHome") == nil)
-defaults.removePersistentDomain(forName: suite)
-print("PASS: cold launch uses provider home, never a forced login, profile slot only")
-print("PASS: Gemini entry, Google login, account return, separate provider routes, window IDs and platform restore")
 
+// Desktop mode store
+GPTDesktopModeStore.setPrefersDesktop(true, for: .googleDrive, in: defaults)
+GPTDesktopModeStore.setPrefersDesktop(true, for: .chatGPT, in: defaults)
+precondition(GPTDesktopModeStore.prefersDesktop(for: .googleDrive, in: defaults) == true)
+precondition(GPTDesktopModeStore.prefersDesktop(for: .chatGPT, in: defaults) == false)
+GPTDesktopModeStore.setPrefersDesktop(false, for: .googleDrive, in: defaults)
+precondition(GPTDesktopModeStore.prefersDesktop(for: .googleDrive, in: defaults) == false)
+defaults.removePersistentDomain(forName: suite)
+print("PASS: container sharing, window prefixes, cold launch restoration and desktop mode store")
+
+// Safe resume URLs
+precondition(ChatPlatform.googleDrive.safeResumeURL(from: URL(string: "https://drive.google.com/drive/folders/abc?usp=sharing#top")).absoluteString == "https://drive.google.com/drive/folders/abc")
+precondition(ChatPlatform.googleDrive.safeResumeURL(from: URL(string: "https://accounts.google.com/signin?continue=x")) == ChatPlatform.googleDrive.homeURL)
+precondition(ChatPlatform.antigravity.safeResumeURL(from: URL(string: "https://antigravity.google.com/r/host?secret=1")).absoluteString == "https://antigravity.google.com/r/host")
+
+// Pairing link parser
+precondition(AntigravityPairingLink.extract(from: "Open https://antigravity.google.com/r/devbox-swift?p=c%2F123 on another device.")?.absoluteString == "https://antigravity.google.com/r/devbox-swift?p=c%2F123")
+precondition(AntigravityPairingLink.extract(from: "https://antigravity.google/r/devbox-1")?.absoluteString == "https://antigravity.google.com/r/devbox-1")
+precondition(AntigravityPairingLink.extract(from: "https://antigravity.google.com.evil.org/r/x") == nil)
+precondition(AntigravityPairingLink.extract(from: "http://antigravity.google.com/r/x") == nil)
+
+// Deep link parser
+precondition(MiniDeepLink.parse(URL(string: "minichat://open/drive")!) == MiniDeepLink(platform: .googleDrive, targetURL: nil))
+precondition(MiniDeepLink.parse(URL(string: "minichat://photos")!) == MiniDeepLink(platform: .googlePhotos, targetURL: nil))
+precondition(MiniDeepLink.parse(URL(string: "minichat://open/antigravity?url=https%3A%2F%2Fantigravity.google.com%2Fr%2Fbox1")!) == MiniDeepLink(platform: .antigravity, targetURL: URL(string: "https://antigravity.google.com/r/box1")!))
+precondition(MiniDeepLink.parse(URL(string: "minichat://open/antigravity?url=https%3A%2F%2Fevil.example%2Fphish")!) == MiniDeepLink(platform: .antigravity, targetURL: nil))
+precondition(MiniDeepLink.parse(URL(string: "https://minichat.example/open/drive")!) == nil)
+
+// LRU session pool tracker
+var pool = SessionPoolTracker(capacity: 2)
+precondition(pool.activate(.chatGPT).isEmpty)
+precondition(pool.activate(.antigravity).isEmpty)
+precondition(pool.activate(.googleDrive) == [.chatGPT])
+precondition(pool.activeOrder == [.googleDrive, .antigravity])
+precondition(pool.activate(.antigravity).isEmpty)
+precondition(pool.activate(.googlePhotos) == [.googleDrive])
+precondition(pool.evictBackground(keeping: .googlePhotos) == [.antigravity])
+precondition(pool.activeOrder == [.googlePhotos])
+print("PASS: safe resume URLs, Antigravity pairing link parser, minichat:// deep links and LRU session pool")
+
+// User agent policies across phone/tablet, chat/google apps and desktop mode
 for device in [ChatDevice.phone, .tablet] {
-    let agent = GPTUserAgentPolicy(device: device)
     let marker = device == .phone ? "Mobile" : "Tablet"
-    for provider in ChatPlatform.allCases {
-        let home = agent.configuration(for: provider.homeURL, geckoVersion: "162.0.2")
+    for chatApp in [ChatPlatform.chatGPT, .gemini] {
+        let agent = GPTUserAgentPolicy(device: device, platform: chatApp)
+        let home = agent.configuration(for: chatApp.homeURL, geckoVersion: "162.0.2")
+        precondition(home.mode == .standard)
         precondition(home.userAgentOverride?.contains("Android 15; \(marker); rv:162.0") == true)
+        precondition(home.userAgentMode == 0 && home.viewportMode == 0)
         for authURL in [
             ChatPlatform.gemini.loginURL,
             URL(string: "https://accounts.google.cn/v3/signin")!,
@@ -82,11 +184,34 @@ for device in [ChatDevice.phone, .tablet] {
             precondition(google.mode == .googleAuthentication)
             precondition(google.userAgentOverride?.contains("Mobile Safari/") == true)
         }
-        let restored = agent.configuration(for: provider.homeURL, geckoVersion: "162.0.2")
+        let restored = agent.configuration(for: chatApp.homeURL, geckoVersion: "162.0.2")
         precondition(restored == home && restored.mode == .standard)
     }
+
+    for googleApp in [ChatPlatform.antigravity, .googleDrive, .googlePhotos] {
+        let agent = GPTUserAgentPolicy(device: device, platform: googleApp)
+        let mobile = agent.configuration(for: googleApp.homeURL, geckoVersion: "162.0.2", prefersDesktopMode: false)
+        precondition(mobile.mode == .googleMobileCompatibility)
+        precondition(mobile.userAgentMode == 0 && mobile.viewportMode == 0)
+        if device == .phone {
+            precondition(mobile.userAgentOverride?.contains("Mobile Safari/") == true)
+        } else {
+            precondition(mobile.userAgentOverride?.contains("Pixel Tablet") == true)
+            precondition(mobile.userAgentOverride?.contains("Mobile Safari/") == false)
+        }
+
+        let desktop = agent.configuration(for: googleApp.homeURL, geckoVersion: "162.0.2", prefersDesktopMode: true)
+        precondition(desktop.mode == .desktop)
+        precondition(desktop.userAgentMode == 1 && desktop.viewportMode == 1)
+        precondition(desktop.userAgentOverride?.contains("Macintosh; Intel Mac OS X 10.15; rv:162.0") == true)
+
+        // Google auth always overrides desktop mode for login compatibility.
+        let authDuringDesktop = agent.configuration(for: googleApp.loginURL, geckoVersion: "162.0.2", prefersDesktopMode: true)
+        precondition(authDuringDesktop.mode == .googleAuthentication && authDuringDesktop.viewportMode == 0)
+    }
 }
-print("PASS: ChatGPT and Gemini keep the device profile across Google authentication")
+print("PASS: phone/tablet UA profiles, Google web-app compat, desktop mode and auth override")
+
 MainActor.assumeIsolated { testChatLayout() }
 
 let profile = URL(string: "https://gemini.google.com/u/1/app/thread1")!
@@ -111,6 +236,9 @@ precondition(list[0].url.absoluteString == "https://gemini.google.com/u/1/app/ab
 let chats = ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.homeURL)
 precondition(chats.map(\.title) == ["白茶","绿茶"] && chats[0].url.fragment == nil)
 precondition(ChatPlatform.chatGPT.links(rows, on: ChatPlatform.chatGPT.loginURL).isEmpty)
+precondition(ChatPlatform.antigravity.chatPath(ChatPlatform.antigravity.homeURL) == nil)
+precondition(ChatPlatform.googleDrive.chatPath(ChatPlatform.googleDrive.homeURL) == nil)
+precondition(ChatPlatform.googlePhotos.chatPath(ChatPlatform.googlePhotos.homeURL) == nil)
 precondition(ChatPlatform.chatGPT.chatPath(URL(string: "https://chatgpt.com/g/g-p-demo123/project")!) == "/g/g-p-demo123/project")
 precondition(ChatPlatform.chatGPT.chatPath(URL(string: "https://chatgpt.com/g/../project")!) == nil)
 let grouped = ChatPlatform.chatGPT.links([
