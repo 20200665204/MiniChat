@@ -104,5 +104,47 @@ for (const provider of ["gemini","chatGPT"]) {
   const stale=run(); browser.browsingContext.currentWindowGlobal=null;
   assert.equal(await stale,"null");
   unload(); assert.equal(handler,null);
-  console.log("PASS: delayed history and sign-in, site fallback, isolated named panel, page change, sidebar labels, user sheet restoration, login and iframe exclusions");
+
+  // Verify Google web-app panel bridge, Drive mobile gray-bar normalization, USER_SHEET & top-bar color sampling
+  let gHandler,gRequest;
+  const gName="MiniChatGoogle-"+"b".repeat(32);
+  ctx.installMiniChatPanel({name:gName,addEventListener(){}},{browsingContext:{currentWindowGlobal:{getActor(){return {
+    async sendQuery(event,opts){gRequest=opts;return {state:"ready",rows:[],bg:[248,250,253]}}
+  }}}}},{byName(id){assert.equal(id,"chat-"+gName);return {registerListener(l){gHandler=l},unregisterListener(){}};}});
+  const gRes=await new Promise(resolve=>gHandler.onEvent("MiniChat:Surface",{enabled:true,list:false},{onSuccess:resolve}));
+  assert.equal(gRequest.provider,"google");
+  assert.deepEqual(JSON.parse(gRes).bg,[248,250,253]);
+
+  let driveSheets=0,barAttr=null;
+  const driveBar={
+    getBoundingClientRect(){return {top:0,bottom:52,height:52,width:375}},
+    setAttribute(k,v){if(k==="data-minichat-drive-bar")barAttr=v}
+  };
+  const driveDoc={
+    location:{protocol:"https:",hostname:"drive.google.com",origin:"https://drive.google.com",pathname:"/drive/mobile/my-drive"},
+    body:{},documentElement:{},
+    elementsFromPoint(){return [driveBar]}
+  };
+  const driveWin={
+    innerWidth:375,
+    document:driveDoc,
+    getComputedStyle(el){
+      if(el===driveBar) return {backgroundColor:barAttr?"rgb(248, 250, 253)":"rgb(126, 126, 126)"};
+      return {backgroundColor:"rgba(0, 0, 0, 0)"};
+    },
+    windowUtils:{USER_SHEET:1,
+      loadSheetUsingURIString(uri){assert(decodeURIComponent(uri).includes(".goog-menu"));driveSheets++},
+      removeSheetUsingURIString(){driveSheets--}}
+  };
+  driveWin.top=driveWin;
+  const driveActor={contentWindow:driveWin};
+  const driveReply=ctx.miniChatSurface(driveActor,{provider:"google",enabled:true,list:false});
+  assert.equal(barAttr,"1");
+  assert.equal(driveSheets,1);
+  assert.deepEqual(Array.from(driveReply.bg),[248,250,253]);
+  driveDoc.location={protocol:"https:",hostname:"accounts.google.com",origin:"https://accounts.google.com",pathname:"/signin"};
+  assert.equal(ctx.miniChatSurface(driveActor,{provider:"google",enabled:true,list:false}).state,"waiting");
+  assert.equal(driveSheets,0);
+
+  console.log("PASS: delayed history and sign-in, site fallback, isolated named panel, Drive mobile normalization & top-bar color sampling, login and iframe exclusions");
 })().catch(e=>{console.error(e);process.exitCode=1});

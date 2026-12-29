@@ -252,6 +252,7 @@ final class ChatShell: NSObject {
     private var capsuleDragStartCenter: CGPoint = .zero
     private var capsuleAnchor: MiniCapsuleAnchor
     private var adaptivePageColor: UIColor?
+    private var sampledHeaderColor: UIColor?
     private var activeTone: MiniHeaderTone?
 
     var onSwitch: ((ChatPlatform) -> Void)?
@@ -306,6 +307,16 @@ final class ChatShell: NSObject {
         self.isHeaderCollapsed = MiniChromePreferences.defaultCollapsed(for: platform)
         self.capsuleAnchor = MiniChromePreferences.capsuleAnchor()
         super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardFrameChange),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     func install(in view: UIView, page: UIView) {
@@ -463,6 +474,8 @@ final class ChatShell: NSObject {
 
         let centerPicker = picker.centerXAnchor.constraint(equalTo: header.centerXAnchor)
         centerPicker.priority = .defaultHigh
+        let historyRest = history.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        historyRest.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             inset, drawerLeft, drawerWidth, headerHeight,
@@ -477,7 +490,9 @@ final class ChatShell: NSObject {
             topBackdrop.bottomAnchor.constraint(equalTo: header.bottomAnchor),
 
             history.topAnchor.constraint(equalTo: safe.topAnchor),
-            history.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            history.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor),
+            history.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor),
+            historyRest,
             shade.topAnchor.constraint(equalTo: view.topAnchor),
             shade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             shade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -603,8 +618,12 @@ final class ChatShell: NSObject {
                 self?.onToggleOriginalSite?()
             })
         } else if !platform.usesEnhancedChatSurface {
+            let desktopSubtitle = (platform == .googleDrive && !prefersDesktopMode)
+                ? "启用新建、上传文件夹与完整菜单"
+                : nil
             viewActions.append(UIAction(
                 title: prefersDesktopMode ? "切换移动版视图" : "切换桌面版视图",
+                subtitle: desktopSubtitle,
                 image: UIImage(systemName: prefersDesktopMode ? "iphone" : "desktopcomputer")
             ) { [weak self] _ in
                 self?.onToggleDesktopMode?()
@@ -767,9 +786,25 @@ final class ChatShell: NSObject {
         }
     }
 
+    private func effectiveCapsuleSafeBounds(in hostView: UIView) -> CGRect {
+        var rect = hostView.bounds.inset(by: hostView.safeAreaInsets)
+        let kbFrame = hostView.keyboardLayoutGuide.layoutFrame
+        if kbFrame.height > hostView.safeAreaInsets.bottom + 12,
+           kbFrame.minY > rect.minY + 72,
+           kbFrame.minY < rect.maxY {
+            rect.size.height = kbFrame.minY - rect.minY
+        }
+        return rect
+    }
+
+    @objc private func handleKeyboardFrameChange() {
+        guard !capsule.isHidden, !isDraggingCapsule else { return }
+        updateCapsulePosition(animated: true)
+    }
+
     private func updateCapsulePosition(animated: Bool) {
         guard let hostView, !isDraggingCapsule else { return }
-        let safeBounds = hostView.bounds.inset(by: hostView.safeAreaInsets)
+        let safeBounds = effectiveCapsuleSafeBounds(in: hostView)
         guard safeBounds.width > 0, safeBounds.height > 0 else { return }
         let target = MiniCapsuleSnapper.center(
             for: capsuleAnchor,
@@ -793,7 +828,7 @@ final class ChatShell: NSObject {
 
     private func handleCapsulePan(_ recognizer: UIPanGestureRecognizer) {
         guard let hostView else { return }
-        let safeBounds = hostView.bounds.inset(by: hostView.safeAreaInsets)
+        let safeBounds = effectiveCapsuleSafeBounds(in: hostView)
         guard safeBounds.width > 0, safeBounds.height > 0 else { return }
 
         switch recognizer.state {
@@ -839,6 +874,12 @@ final class ChatShell: NSObject {
         applyAdaptiveChromeColors(animated: animated)
     }
 
+    func setSampledHeaderColor(_ color: UIColor?, animated: Bool = true) {
+        guard sampledHeaderColor != color else { return }
+        sampledHeaderColor = color
+        applyAdaptiveChromeColors(animated: animated)
+    }
+
     func refreshAppearanceForTraitChange() {
         capsule.updateBorderForTraitChange()
         applyAdaptiveChromeColors(animated: false)
@@ -847,14 +888,16 @@ final class ChatShell: NSObject {
     private func applyAdaptiveChromeColors(animated: Bool) {
         guard let hostView else { return }
         let traits = hostView.traitCollection
+        let candidateColor = sampledHeaderColor ?? adaptivePageColor
+        let usesExactTopSample = sampledHeaderColor != nil
 
         let resolvedBackground: UIColor
         let nextTone: MiniHeaderTone?
         let foreground: UIColor
         let dividerColor: UIColor
 
-        if let adaptivePageColor {
-            let resolved = adaptivePageColor.resolvedColor(with: traits)
+        if let candidateColor {
+            let resolved = candidateColor.resolvedColor(with: traits)
             var r: CGFloat = 0
             var g: CGFloat = 0
             var b: CGFloat = 0
@@ -873,7 +916,8 @@ final class ChatShell: NSObject {
                 foreground = tone == .lightBackground
                     ? UIColor(white: 0.08, alpha: 1)
                     : UIColor(white: 0.96, alpha: 1)
-                dividerColor = (tone == .lightBackground ? UIColor.black : UIColor.white).withAlphaComponent(0.08)
+                let dividerAlpha: CGFloat = usesExactTopSample ? 0.04 : 0.08
+                dividerColor = (tone == .lightBackground ? UIColor.black : UIColor.white).withAlphaComponent(dividerAlpha)
             } else {
                 resolvedBackground = .systemBackground
                 nextTone = nil
@@ -1062,8 +1106,12 @@ final class ChatShell: NSObject {
     }
 
     @objc private func openEdge(_ edge: UIScreenEdgePanGestureRecognizer) {
-        if edge.state == .ended && !showsHistory && inChat && edge.translation(in: edge.view).x > 36 {
+        guard edge.state == .ended else { return }
+        let dx = edge.translation(in: edge.view).x
+        if !showsHistory && inChat && dx > 36 {
             toggle()
+        } else if !inChat && canGoBack && dx > 44 {
+            onBack?()
         }
     }
 

@@ -317,6 +317,7 @@ struct SurfaceReply: Decodable {
     enum State: String, Decodable { case ready, waiting, signin, site }
     let state: State
     let rows: [[String: String]]
+    let bg: [Int]?
 }
 
 // One bounded sequence per page or explicit history request. Merely getting

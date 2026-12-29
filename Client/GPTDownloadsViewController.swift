@@ -81,26 +81,33 @@ final class GPTDownloadsViewController: UITableViewController {
         let item = items[indexPath.row]
         let cell = tableView.dequeueReusableCell(withIdentifier: "download")
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "download")
-        cell.textLabel?.text = item.fileName
-        cell.textLabel?.lineBreakMode = .byTruncatingMiddle
-        cell.imageView?.image = UIImage(systemName: iconName(for: item))
-        cell.imageView?.tintColor = .label
+        var config = cell.defaultContentConfiguration()
+        config.text = item.fileName
+        config.textProperties.lineBreakMode = .byTruncatingMiddle
+        config.image = UIImage(
+            systemName: iconName(for: item),
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        )
+        config.imageProperties.tintColor = .label
 
         switch item.state {
         case .downloading:
             let progressText = item.progress.map { "\(Int($0 * 100))%" } ?? "下载中"
-            cell.detailTextLabel?.text = "\(progressText) · \(byteCount(item.downloadedBytes))"
+            config.secondaryText = "\(progressText) · \(byteCount(item.downloadedBytes))"
+            config.secondaryTextProperties.color = .secondaryLabel
             let spinner = (cell.accessoryView as? UIActivityIndicatorView) ?? UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
             cell.accessoryView = spinner
             cell.accessoryType = .none
             cell.selectionStyle = .none
         case .completed:
-            cell.detailTextLabel?.text = "\(byteCount(item.downloadedBytes)) · \(dateText(item.addedAt))"
+            config.secondaryText = "\(byteCount(item.downloadedBytes)) · \(dateText(item.addedAt))"
+            config.secondaryTextProperties.color = .secondaryLabel
             cell.accessoryView = nil
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
         }
+        cell.contentConfiguration = config
         return cell
     }
 

@@ -82,6 +82,9 @@ func pho(_ raw: String, _ expected: GPTNavigationDecision, from: URL? = nil, tap
 }
 let phoHome = ChatPlatform.googlePhotos.homeURL
 pho(phoHome.absoluteString, .allowInApp)
+pho("https://www.google.com/photos/about/", .allowInApp, from: phoHome)
+pho("https://accounts.google.com/v3/signin", .allowInApp, from: URL(string: "https://www.google.com/photos/about/")!)
+pho("https://www.google.com/search?q=photos", .deny, from: phoHome)
 pho("https://lh3.googleusercontent.com/pw/sample", .allowInApp, from: phoHome)
 pho("https://video-downloads.googleusercontent.com/sample", .allowInApp, from: phoHome)
 pho("https://accounts.google.com/v3/signin", .allowInApp, from: phoHome)
@@ -213,6 +216,8 @@ precondition(MiniChromePreferences.defaultCollapsed(for: .chatGPT, in: prefDefau
 MiniChromePreferences.setDefaultCollapsed(false, for: .googlePhotos, in: prefDefaults)
 precondition(MiniChromePreferences.defaultCollapsed(for: .googlePhotos, in: prefDefaults) == false)
 
+precondition(MiniChromePreferences.autoCollapseOnScroll(in: prefDefaults) == true)
+MiniChromePreferences.setAutoCollapseOnScroll(false, in: prefDefaults)
 precondition(MiniChromePreferences.autoCollapseOnScroll(in: prefDefaults) == false)
 MiniChromePreferences.setAutoCollapseOnScroll(true, in: prefDefaults)
 precondition(MiniChromePreferences.autoCollapseOnScroll(in: prefDefaults) == true)
@@ -284,14 +289,10 @@ for device in [ChatDevice.phone, .tablet] {
     for googleApp in [ChatPlatform.antigravity, .googleDrive, .googlePhotos] {
         let agent = GPTUserAgentPolicy(device: device, platform: googleApp)
         let mobile = agent.configuration(for: googleApp.homeURL, geckoVersion: "162.0.2", prefersDesktopMode: false)
-        precondition(mobile.mode == .googleMobileCompatibility)
+        precondition(mobile.mode == .standard)
         precondition(mobile.userAgentMode == 0 && mobile.viewportMode == 0)
-        if device == .phone {
-            precondition(mobile.userAgentOverride?.contains("Mobile Safari/") == true)
-        } else {
-            precondition(mobile.userAgentOverride?.contains("Pixel Tablet") == true)
-            precondition(mobile.userAgentOverride?.contains("Mobile Safari/") == false)
-        }
+        precondition(mobile.userAgentOverride?.contains("Android 15; \(marker); rv:162.0") == true)
+        precondition(mobile.userAgentOverride?.contains("Mobile Safari/") == false)
 
         let desktop = agent.configuration(for: googleApp.homeURL, geckoVersion: "162.0.2", prefersDesktopMode: true)
         precondition(desktop.mode == .desktop)

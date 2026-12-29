@@ -186,18 +186,15 @@ enum MiniChromePreferences {
     }
 
     static func autoCollapseOnScroll(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: autoCollapseOnScrollKey)
+        guard defaults.object(forKey: autoCollapseOnScrollKey) != nil else { return true }
+        return defaults.bool(forKey: autoCollapseOnScrollKey)
     }
 
     static func setAutoCollapseOnScroll(
         _ enabled: Bool,
         in defaults: UserDefaults = .standard
     ) {
-        if enabled {
-            defaults.set(true, forKey: autoCollapseOnScrollKey)
-        } else {
-            defaults.removeObject(forKey: autoCollapseOnScrollKey)
-        }
+        defaults.set(enabled, forKey: autoCollapseOnScrollKey)
     }
 
     static func prefersAppRail(in defaults: UserDefaults = .standard) -> Bool {

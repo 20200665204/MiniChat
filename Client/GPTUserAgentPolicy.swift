@@ -109,34 +109,10 @@ struct GPTUserAgentPolicy {
             )
         }
 
-        // Google Drive, Photos and Antigravity use Reynard's verified Android
-        // Chrome compatibility profile in mobile/tablet mode so responsive
-        // toolbars, pickers and WebRTC/SPA flows render without legacy fallbacks.
-        if platform.prefersGoogleMobileCompatUA, isGoogleServiceURL(url) {
-            let userAgent: String
-            if device == .tablet {
-                userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel Tablet) "
-                    + "FxQuantum/\(geckoMajorVersion).0 AppleWebKit/537.36 (KHTML, like Gecko) "
-                    + "Chrome/\(chromeMajorVersion).0.0.0 Safari/537.36"
-            } else {
-                userAgent = "Mozilla/5.0 (Linux; Android 15; Nexus 5 Build/MRA58N) "
-                    + "FxQuantum/\(geckoMajorVersion).0 AppleWebKit/537.36 (KHTML, like Gecko) "
-                    + "Chrome/\(chromeMajorVersion).0.0.0 Mobile Safari/537.36"
-            }
-            return GPTUserAgentConfiguration(
-                mode: .googleMobileCompatibility,
-                userAgentOverride: userAgent,
-                platformOverride: "Linux armv81",
-                appVersionOverride: "5.0 (Android 15)",
-                oscpuOverride: "Linux armv81",
-                buildIDOverride: nil,
-                userAgentMode: 0,
-                viewportMode: 0
-            )
-        }
-
-        // Keep Gecko's responsive viewport on both devices. Desktop mode
-        // would ignore the site's device-width viewport and shrink the page.
+        // All primary platforms natively support Gecko; spoofing an old Nexus 5
+        // WebKit/Chrome UA outside Google sign-in causes Google Closure apps
+        // (such as Drive mobile web) to serve broken WebKit-only styles and menus.
+        // Keep Gecko's true Firefox responsive UA and device-width viewport here.
         let formFactor = device == .tablet ? "Tablet" : "Mobile"
         return GPTUserAgentConfiguration(
             mode: .standard,
@@ -164,12 +140,5 @@ struct GPTUserAgentPolicy {
     private func isGoogleAuthenticationURL(_ url: URL?) -> Bool {
         guard let host = normalizedHost(url) else { return false }
         return GPTNavigationPolicy.googleAuthenticationHosts.contains(host)
-    }
-
-    private func isGoogleServiceURL(_ url: URL?) -> Bool {
-        guard let host = normalizedHost(url) else { return false }
-        return host == "google.com"
-            || host.hasSuffix(".google.com")
-            || host == "antigravity.google"
     }
 }

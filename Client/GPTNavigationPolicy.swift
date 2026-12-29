@@ -266,8 +266,8 @@ struct GPTNavigationPolicy {
             return beganFromTrustedFlow(context.triggerURL) ? .allowInApp : .deny
         }
 
-        if isSupportingFlowHost(host) {
-            if beganFromTrustedFlow(context.triggerURL) || context.authenticationFlowActive {
+        if isSupportingFlowURL(url, host: host) {
+            if platform == .googlePhotos || beganFromTrustedFlow(context.triggerURL) || context.authenticationFlowActive {
                 return .allowInApp
             }
         }
@@ -326,7 +326,7 @@ struct GPTNavigationPolicy {
         return isPlatformHost(host)
             || isAuthenticationURL(triggerURL, host: host)
             || isChallengeURL(triggerURL, host: host)
-            || isSupportingFlowHost(host)
+            || isSupportingFlowURL(triggerURL, host: host)
     }
 
     private func normalizedHost(_ url: URL) -> String? {
@@ -394,13 +394,24 @@ struct GPTNavigationPolicy {
         return false
     }
 
-    // Antigravity Remote Agents can open Drive/Docs file pickers or Google
-    // Cloud consent/starter-tier authorization sheets inside the Google space.
-    private func isSupportingFlowHost(_ host: String) -> Bool {
-        guard platform == .antigravity else { return false }
-        return host == "docs.google.com"
-            || host == "drive.google.com"
-            || host == "console.cloud.google.com"
+    // Google Photos unauthenticated visits redirect to www.google.com/photos/about/
+    // before entering accounts.google.com; Antigravity Remote Agents can open
+    // Drive/Docs file pickers or Google Cloud authorization sheets.
+    private func isSupportingFlowURL(_ url: URL, host: String) -> Bool {
+        switch platform {
+        case .antigravity:
+            return host == "docs.google.com"
+                || host == "drive.google.com"
+                || host == "console.cloud.google.com"
+        case .googlePhotos:
+            if host == "www.google.com" || host == "google.com" {
+                let path = url.path.lowercased()
+                return path == "/photos" || path.hasPrefix("/photos/")
+            }
+            return false
+        case .chatGPT, .gemini, .googleDrive:
+            return false
+        }
     }
 
     private func isPlatformAssetHost(_ host: String) -> Bool {

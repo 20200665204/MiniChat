@@ -73,6 +73,7 @@ final class GPTBrowserViewController: UIViewController {
     private var windowID = ""
     private var revision = 0
     private var refreshJob: DispatchWorkItem?
+    private var webAppChromeJob: DispatchWorkItem?
     private var progressHideJob: DispatchWorkItem?
     private var pendingPromptCancels: [String: () -> Void] = [:]
     private var popoverProxy: PopoverDismissProxy?
@@ -96,6 +97,9 @@ final class GPTBrowserViewController: UIViewController {
     private var prefersDesktopMode: Bool
     private var pageZoomLevel: Int
     private var scrollCollapseTracker = MiniScrollCollapseTracker()
+    private var contentPanAnchorY: CGFloat = 0
+    private var contentPanLastY: CGFloat = 0
+    private var didTriggerCollapseInCurrentPan = false
     private var isAppRailOccupyingChrome = false
     private var hasDownloadsBadge = false
     private var active = false
@@ -202,6 +206,13 @@ final class GPTBrowserViewController: UIViewController {
         view.addSubview(geckoView)
         view.addSubview(progressView)
         geckoView.clipsToBounds = true
+        let contentPan = UIPanGestureRecognizer(target: self, action: #selector(handleContentPan(_:)))
+        contentPan.cancelsTouchesInView = false
+        contentPan.delaysTouchesBegan = false
+        contentPan.delaysTouchesEnded = false
+        contentPan.allowedScrollTypesMask = .all
+        contentPan.delegate = self
+        geckoView.addGestureRecognizer(contentPan)
         view.keyboardLayoutGuide.followsUndockedKeyboard = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
@@ -348,8 +359,56 @@ final class GPTBrowserViewController: UIViewController {
         revision += 1
         refreshJob?.cancel()
         refreshJob = nil
+        webAppChromeJob?.cancel()
+        webAppChromeJob = nil
         userRequested = false
         shell.history.endRefreshing()
+    }
+
+    private func applySampledRGB(_ rgb: [Int]?) {
+        guard let rgb, rgb.count == 3,
+              rgb.allSatisfy({ (0...255).contains($0) }) else {
+            return
+        }
+        let color = UIColor(
+            red: CGFloat(rgb[0]) / 255,
+            green: CGFloat(rgb[1]) / 255,
+            blue: CGFloat(rgb[2]) / 255,
+            alpha: 1
+        )
+        shell.setSampledHeaderColor(color, animated: true)
+    }
+
+    // 针对云端硬盘 / 相册 / Antigravity 同步同源样式净化并采样网页顶部首栏底色
+    private func scheduleWebAppChromeSync(delay: TimeInterval = 0.1, followUp: Bool = false) {
+        guard !platform.usesEnhancedChatSurface, active, session.isOpen(), !windowID.isEmpty else { return }
+        guard policy.isPrimaryHost(currentURL) else {
+            shell.setSampledHeaderColor(nil, animated: true)
+            return
+        }
+        webAppChromeJob?.cancel()
+        let expectedURL = currentURL
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, self.active, self.session.isOpen(),
+                  !self.windowID.isEmpty, self.currentURL == expectedURL else { return }
+            let dispatcher = GeckoEventDispatcherWrapper.lookup(byName: "chat-" + self.windowID)
+            let message: [String: Any?] = [
+                "enabled": true,
+                "list": false,
+                "history": false,
+                "path": expectedURL.path
+            ]
+            dispatcher.dispatch(type: "MiniChat:Surface", message: message, callback: SurfaceCallback { [weak self] raw in
+                guard let self, self.active, self.currentURL == expectedURL else { return }
+                let reply = raw.flatMap { try? JSONDecoder().decode(SurfaceReply.self, from: Data($0.utf8)) }
+                self.applySampledRGB(reply?.bg)
+                if followUp {
+                    self.scheduleWebAppChromeSync(delay: 0.45, followUp: false)
+                }
+            })
+        }
+        webAppChromeJob = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: job)
     }
 
     private func scheduleRefresh(immediate: Bool = false, requested: Bool = false) {
@@ -390,6 +449,7 @@ final class GPTBrowserViewController: UIViewController {
             self.refreshJob?.cancel()
             self.refreshJob = nil
             let reply = raw.flatMap { try? JSONDecoder().decode(SurfaceReply.self, from: Data($0.utf8)) }
+            self.applySampledRGB(reply?.bg)
             let state = reply?.state ?? .waiting
             if !enabled && !openingWebsite { return }
             if state == .ready { self.platform.rememberHome(url) }
@@ -471,6 +531,12 @@ final class GPTBrowserViewController: UIViewController {
     @objc private func showDownloads() {
         let downloads = GPTDownloadsViewController(store: downloadStore)
         let navigation = UINavigationController(rootViewController: downloads)
+        if userAgentPolicy.device == .tablet {
+            navigation.modalPresentationStyle = .formSheet
+            navigation.preferredContentSize = CGSize(width: 540, height: 620)
+        } else {
+            navigation.modalPresentationStyle = .pageSheet
+        }
         present(navigation, animated: true)
     }
 
@@ -535,7 +601,11 @@ final class GPTBrowserViewController: UIViewController {
             syncViewport()
             setNeedsStatusBarAppearanceUpdate()
             onChromeStateChanged?()
-            if isChat && !waitingForPaint { scheduleRefresh() }
+            if isChat && !waitingForPaint {
+                scheduleRefresh()
+            } else if !platform.usesEnhancedChatSurface && !waitingForPaint {
+                scheduleWebAppChromeSync(delay: 0.08, followUp: false)
+            }
         }
     }
 
@@ -554,6 +624,7 @@ final class GPTBrowserViewController: UIViewController {
         shell.closeDrawer()
         shell.history.reset()
         shell.setPageBackgroundColor(nil, animated: false)
+        shell.setSampledHeaderColor(nil, animated: false)
         scrollCollapseTracker.reset()
         if !platform.usesEnhancedChatSurface {
             resumeURL = platform.safeResumeURL(from: currentURL)
@@ -941,6 +1012,9 @@ extension GPTBrowserViewController: NavigationDelegate {
         currentURL = url
         cancelRefresh()
         scrollCollapseTracker.reset()
+        if previous.host != url.host {
+            shell.setSampledHeaderColor(nil, animated: false)
+        }
         if platform.usesEnhancedChatSurface {
             if automaticHistory && previous != url && isChat {
                 original = false
@@ -956,6 +1030,8 @@ extension GPTBrowserViewController: NavigationDelegate {
             } else {
                 scheduleRefresh()
             }
+        } else {
+            scheduleWebAppChromeSync(delay: 0.14, followUp: true)
         }
         updateUserAgent(for: url)
         if policy.completesAuthenticationFlow(url) {
@@ -1079,7 +1155,13 @@ extension GPTBrowserViewController: ProgressDelegate {
     }
 
     func onPageStop(session: GeckoSession, success: Bool) {
-        if success { scheduleRefresh() }
+        if success {
+            if platform.usesEnhancedChatSurface {
+                scheduleRefresh()
+            } else {
+                scheduleWebAppChromeSync(delay: 0.1, followUp: true)
+            }
+        }
         if !success && waitingForPaint { showRecovery() }
         progressView.setProgress(1, animated: true)
         progressHideJob?.cancel()
@@ -1165,6 +1247,57 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
     }
 }
 
+extension GPTBrowserViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
+    @objc fileprivate func handleContentPan(_ recognizer: UIPanGestureRecognizer) {
+        guard active,
+              MiniChromePreferences.autoCollapseOnScroll(),
+              !isAppRailOccupyingChrome,
+              !shell.drawerVisible else { return }
+
+        // 软键盘弹起时不触发手势自动折叠，避免调整输入框或光标时顶栏跳动
+        let keyboardVisible = view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom + 20
+        guard !keyboardVisible else { return }
+
+        let t = recognizer.translation(in: geckoView)
+        switch recognizer.state {
+        case .began:
+            contentPanAnchorY = t.y
+            contentPanLastY = t.y
+            didTriggerCollapseInCurrentPan = false
+        case .changed:
+            let stepY = t.y - contentPanLastY
+            contentPanLastY = t.y
+            if abs(t.x) > abs(t.y) * 0.85 { return }
+
+            // 连续拖拽中途明显反向时重置锚点，允许一次触摸先收起再下拉呼出
+            let currentDelta = t.y - contentPanAnchorY
+            if (currentDelta < -12 && stepY > 8) || (currentDelta > 12 && stepY < -8) {
+                contentPanAnchorY = t.y
+                didTriggerCollapseInCurrentPan = false
+                return
+            }
+            guard !didTriggerCollapseInCurrentPan else { return }
+            let vy = recognizer.velocity(in: geckoView).y
+            if !shell.isCollapsed && currentDelta <= -48 && vy < -60 {
+                didTriggerCollapseInCurrentPan = true
+                shell.setHeaderCollapsed(true, animated: true, persist: false)
+            } else if shell.isCollapsed && currentDelta >= 42 && vy > 60 {
+                didTriggerCollapseInCurrentPan = true
+                shell.setHeaderCollapsed(false, animated: true, persist: false)
+            }
+        default:
+            didTriggerCollapseInCurrentPan = false
+        }
+    }
+}
+
 extension GPTBrowserViewController: ScrollDelegate {
     func onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
         guard active,
@@ -1192,6 +1325,7 @@ extension GPTBrowserViewController: ContentDelegate {
 
     func onCrash(session: GeckoSession) {
         shell.history.reset()
+        shell.setSampledHeaderColor(nil, animated: false)
         cancelRefresh()
         cancelPendingPrompts(dismissAlert: true)
         watch?.cancel()
@@ -1209,7 +1343,11 @@ extension GPTBrowserViewController: ContentDelegate {
     }
     func onKill(session: GeckoSession) { onCrash(session: session) }
     func onFirstContentfulPaint(session: GeckoSession) {
-        scheduleRefresh()
+        if platform.usesEnhancedChatSurface {
+            scheduleRefresh()
+        } else {
+            scheduleWebAppChromeSync(delay: 0.08, followUp: true)
+        }
         spinner.stopAnimating()
         waitingForPaint = false
         watch?.cancel()

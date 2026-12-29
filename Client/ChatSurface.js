@@ -51,15 +51,163 @@ const miniStyles = {
     .suggestion-chip, .prompt-suggestion { border-radius:18px !important }
     message-content, user-query { min-width:0 !important; overflow-wrap:anywhere !important }
     message-content pre { overflow-x:auto !important }
+  `,
+  driveMobile: `
+    header, [role="banner"], [data-minichat-drive-bar="1"] {
+      background-color:light-dark(#f8fafd,#1e1f20) !important;
+      color:light-dark(#1f1f1f,#e3e3e3) !important;
+      box-shadow:none !important;
+      border-bottom:0.5px solid rgba(128,128,128,0.18) !important
+    }
+    [data-minichat-drive-bar="1"] * {
+      color:inherit !important
+    }
+    .goog-menu, [role="menu"], [role="listbox"] {
+      height:auto !important;
+      max-height:min(72vh,420px) !important;
+      min-width:168px !important;
+      overflow-x:hidden !important;
+      overflow-y:auto !important;
+      clip:auto !important;
+      clip-path:none !important;
+      z-index:2147483000 !important;
+      border-radius:12px !important;
+      border:0.5px solid rgba(128,128,128,0.22) !important;
+      box-shadow:0 8px 28px rgba(0,0,0,0.16) !important;
+      outline:none !important;
+      padding-block:6px !important
+    }
+    .goog-menu *:focus, [role="menu"] *:focus, [role="menuitem"]:focus {
+      outline:none !important
+    }
+    .goog-menuitem, .goog-menuitem-content, [role="menuitem"] {
+      height:auto !important;
+      min-height:40px !important;
+      white-space:nowrap !important
+    }
   `
 };
 
+function parseMiniCssRgba(raw) {
+  if (typeof raw !== "string") return null;
+  const m = raw.match(/rgba?\(\s*(\d+(?:\.\d+)?)\s*[\s,]\s*(\d+(?:\.\d+)?)\s*[\s,]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d+(?:\.\d+)?))?\s*\)/i);
+  if (!m) return null;
+  const a = m[4] === undefined ? 1 : Number(m[4]);
+  if (!(a > 0.02)) return null;
+  return [
+    Math.max(0, Math.min(255, Math.round(Number(m[1])))),
+    Math.max(0, Math.min(255, Math.round(Number(m[2])))),
+    Math.max(0, Math.min(255, Math.round(Number(m[3])))),
+    Math.max(0, Math.min(1, a))
+  ];
+}
+
+function normalizeDriveMobileTopBar(win, doc) {
+  try {
+    if (typeof win.getComputedStyle !== "function" || typeof doc.elementsFromPoint !== "function" || !(win.innerWidth > 0)) return;
+    const w = win.innerWidth;
+    const hits = doc.elementsFromPoint(Math.min(88, Math.floor(w * 0.25)), 18) || [];
+    for (const el of hits) {
+      if (!el || el === doc.body || el === doc.documentElement || typeof el.getBoundingClientRect !== "function") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.top <= 4 && rect.height >= 36 && rect.height <= 76 && rect.width >= w * 0.85) {
+        const bg = parseMiniCssRgba(win.getComputedStyle(el).backgroundColor);
+        if (bg && bg[3] >= 0.4) {
+          const lum = (0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]) / 255;
+          const spread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
+          if (spread <= 18 && lum >= 0.32 && lum <= 0.72) {
+            el.setAttribute("data-minichat-drive-bar", "1");
+          }
+        }
+        break;
+      }
+    }
+  } catch { /* Non-fatal DOM inspection */ }
+}
+
+function sampleMiniTopBarColor(win, doc) {
+  try {
+    if (typeof win.getComputedStyle !== "function" || typeof doc.elementsFromPoint !== "function" || !(win.innerWidth > 0)) {
+      return null;
+    }
+    const w = win.innerWidth;
+    const sampleX = Math.max(12, Math.min(88, Math.floor(w * 0.24)));
+    const rawHits = (doc.elementsFromPoint(sampleX, 4) || []).concat(doc.elementsFromPoint(sampleX, 16) || []);
+    const layers = [];
+    const seen = new Set();
+    for (const el of rawHits) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      if (el !== doc.body && el !== doc.documentElement && typeof el.getBoundingClientRect === "function") {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < w * 0.58 || rect.top > 16 || rect.bottom < 12) continue;
+      }
+      const parsed = parseMiniCssRgba(win.getComputedStyle(el).backgroundColor);
+      if (parsed) {
+        layers.push(parsed);
+        if (parsed[3] >= 0.98) break;
+      }
+    }
+    for (const root of [doc.body, doc.documentElement]) {
+      if (!root || seen.has(root)) continue;
+      const parsed = parseMiniCssRgba(win.getComputedStyle(root).backgroundColor);
+      if (parsed) {
+        layers.push(parsed);
+        if (parsed[3] >= 0.98) break;
+      }
+    }
+    if (!layers.length) return null;
+    const darkScheme = typeof win.matchMedia === "function" && win.matchMedia("(prefers-color-scheme: dark)").matches;
+    let base = darkScheme ? [18, 18, 18] : [255, 255, 255];
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const [r, g, b, a] = layers[i];
+      base = [
+        Math.round(r * a + base[0] * (1 - a)),
+        Math.round(g * a + base[1] * (1 - a)),
+        Math.round(b * a + base[2] * (1 - a))
+      ];
+    }
+    return base;
+  } catch {
+    return null;
+  }
+}
+
 function miniChatSurface(actor, options) {
-  const result = (state, rows = []) => ({state, rows});
   const win = actor.contentWindow;
-  if (!win || win !== win.top) return result("waiting");
-  const doc = win.document;
+  const doc = win && win === win.top ? win.document : null;
+  const result = (state, rows = [], bg = null) => (bg ? {state, rows, bg} : {state, rows});
+  if (!win || !doc) return result("waiting");
   const loc = doc.location;
+  if (options.provider === "google") {
+    const trustedGoogle = loc.protocol === "https:" && (
+      loc.hostname === "antigravity.google.com" ||
+      loc.hostname === "drive.google.com" ||
+      loc.hostname === "docs.google.com" ||
+      loc.hostname === "sheets.google.com" ||
+      loc.hostname === "slides.google.com" ||
+      loc.hostname === "photos.google.com"
+    );
+    const utils = win.windowUtils;
+    const isDriveMobile = loc.origin === "https://drive.google.com" &&
+      /^\/drive\/(?:u\/\d+\/)?mobile(?:\/|$)/.test(loc.pathname);
+    if (actor.miniSheet && (!trustedGoogle || !isDriveMobile || !options.enabled)) {
+      try { utils.removeSheetUsingURIString(actor.miniSheet, utils.USER_SHEET); } catch {}
+      actor.miniSheet = null;
+    }
+    if (!trustedGoogle) return result("waiting");
+    if (isDriveMobile && options.enabled) {
+      normalizeDriveMobileTopBar(win, doc);
+      if (!actor.miniSheet) {
+        const uri = "data:text/css;charset=utf-8," + encodeURIComponent(miniStyles.driveMobile);
+        try {
+          utils.loadSheetUsingURIString(uri, utils.USER_SHEET);
+          actor.miniSheet = uri;
+        } catch {}
+      }
+    }
+    return result("ready", [], sampleMiniTopBarColor(win, doc));
+  }
   const gem = options.provider === "gemini";
   const match = gem
     ? loc.origin === "https://gemini.google.com" && /^\/(?:u\/\d+\/)?app(?:\/[\w-]+)?\/?$/.test(loc.pathname)
@@ -106,7 +254,7 @@ function miniChatSurface(actor, options) {
       actor.miniSheet = uri;
     } catch { /* History can still load if a style is unsupported. */ }
   }
-  if (!options.list) return result(ready ? "ready" : "waiting");
+  if (!options.list) return result(ready ? "ready" : "waiting", [], sampleMiniTopBarColor(win, doc));
   // A provider can render its history before mounting the composer.
   const sectionNames = new Map([
     ["置顶","置顶"],["已置顶","置顶"],["pinned","置顶"],
@@ -144,8 +292,8 @@ function miniChatSurface(actor, options) {
       if (!title) continue;
       seen.add(url);
       rows.push({url, title, section});
-      if (rows.length >= 150) return result(ready || rows.length ? "ready" : "waiting", rows);
+      if (rows.length >= 150) return result(ready || rows.length ? "ready" : "waiting", rows, sampleMiniTopBarColor(win, doc));
     }
   }
-  return result(ready || rows.length ? "ready" : "waiting", rows);
+  return result(ready || rows.length ? "ready" : "waiting", rows, sampleMiniTopBarColor(win, doc));
 }

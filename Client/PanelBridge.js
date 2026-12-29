@@ -2,9 +2,13 @@
 // Installed only in geckoview.js, in the trusted parent window. No webpage
 // message listeners, general-purpose script evaluation or network requests.
 function installMiniChatPanel(host, browser, dispatchers) {
-  if (!/^MiniChat(GPT|Gemini)-[0-9A-Fa-f]{32}$/.test(host.name)) return;
+  if (!/^MiniChat(GPT|Gemini|Google)-[0-9A-Fa-f]{32}$/.test(host.name)) return;
   const channel = dispatchers.byName("chat-" + host.name);
-  const provider = host.name.startsWith("MiniChatGemini-") ? "gemini" : "chatGPT";
+  const provider = host.name.startsWith("MiniChatGemini-")
+    ? "gemini"
+    : host.name.startsWith("MiniChatGoogle-")
+      ? "google"
+      : "chatGPT";
   const event = "MiniChat:Surface";
   const listener = {
     onEvent(name, data, callback) {
