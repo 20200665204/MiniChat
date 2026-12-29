@@ -17,11 +17,14 @@ private func makeWebsiteModeSetting(
     )
 }
 
-private func makeInitialSession(_ configuration: GPTUserAgentConfiguration) -> GeckoSession {
+private func makeInitialSession(
+    _ configuration: GPTUserAgentConfiguration,
+    pageZoomLevel: Int
+) -> GeckoSession {
     return GeckoSession(
         settings: GeckoSessionSettings(
             websiteMode: makeWebsiteModeSetting(for: configuration),
-            pageZoom: .default,
+            pageZoom: PageZoomSetting(level: MiniPageZoom.clamped(pageZoomLevel)),
             language: LanguageSetting(codes: ["zh-CN", "zh", "en"])
         )
     )
@@ -81,9 +84,20 @@ final class GPTBrowserViewController: UIViewController {
     private let progressView = UIProgressView(progressViewStyle: .bar)
     let platform: ChatPlatform
     var switchPlatform: ((ChatPlatform) -> Void)?
+    var swipeSwitchHotPlatform: ((Int) -> Bool)?
+    var hotPlatformsProvider: (() -> [ChatPlatform])?
+    var poolCapacityProvider: (() -> Int)?
+    var releaseBackgroundSessionsHandler: (() -> Void)?
+    var toggleAppRailHandler: ((Bool) -> Void)?
+    var onChromeStateChanged: (() -> Void)?
+
     private let policy: GPTNavigationPolicy
     private let userAgentPolicy: GPTUserAgentPolicy
     private var prefersDesktopMode: Bool
+    private var pageZoomLevel: Int
+    private var scrollCollapseTracker = MiniScrollCollapseTracker()
+    private var isAppRailOccupyingChrome = false
+    private var hasDownloadsBadge = false
     private var active = false
     private var didStart = false
     private var lastOrientation: UIInterfaceOrientation = .unknown
@@ -98,12 +112,23 @@ final class GPTBrowserViewController: UIViewController {
     private var resumeURL: URL?
     private var pendingLoadURL: URL?
 
+    var railShowsHistoryButton: Bool { platform.usesEnhancedChatSurface && shell.isInChatSurface }
+    var railHistoryActive: Bool { shell.showsHistory }
+    var railCanGoBack: Bool { shell.canGoBack }
+    var railShowsHomeWhenNoBack: Bool { !platform.usesEnhancedChatSurface }
+    var railHasDownloadsBadge: Bool { hasDownloadsBadge }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        shell.preferredStatusBarStyle
+    }
+
     init(platform: ChatPlatform) {
         self.platform = platform
         policy = GPTNavigationPolicy(platform)
         let device: ChatDevice = UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone
         let agent = GPTUserAgentPolicy(device: device, platform: platform)
         let desktop = GPTDesktopModeStore.prefersDesktop(for: platform)
+        let zoom = MiniPageZoom.level(for: platform)
         let url = platform.initialURL()
         let initial = agent.configuration(
             for: url,
@@ -112,10 +137,12 @@ final class GPTBrowserViewController: UIViewController {
         )
         shell = ChatShell(platform: platform, device: device)
         shell.prefersDesktopMode = desktop
+        shell.pageZoomLevel = zoom
         userAgentPolicy = agent
         prefersDesktopMode = desktop
+        pageZoomLevel = zoom
         activeUserAgentConfiguration = initial
-        session = makeInitialSession(initial)
+        session = makeInitialSession(initial, pageZoomLevel: zoom)
         currentURL = url
         super.init(nibName: nil, bundle: nil)
     }
@@ -128,16 +155,32 @@ final class GPTBrowserViewController: UIViewController {
         view.backgroundColor = .systemBackground
         configureLayout()
         shell.onSwitch = { [weak self] in self?.switchPlatform?($0) }
+        shell.onSwipeSwitchHot = { [weak self] in self?.swipeSwitchHotPlatform?($0) ?? false }
         shell.onBack = { [weak self] in self?.goBack() }
         shell.onForward = { [weak self] in self?.goForward() }
         shell.onHome = { [weak self] in self?.returnHome() }
+        shell.onReload = { [weak self] in self?.reloadPage() }
         shell.onToggleDesktopMode = { [weak self] in self?.toggleDesktopMode() }
+        shell.onToggleOriginalSite = { [weak self] in
+            guard let self else { return }
+            self.setOriginal(!self.original)
+        }
+        shell.onChangePageZoom = { [weak self] in self?.applyPageZoom($0) }
+        shell.onOpenDownloads = { [weak self] in self?.showDownloads() }
+        shell.onOpenSettings = { [weak self] in self?.showSettings() }
+        shell.onScanAntigravityQR = { [weak self] in self?.presentQRScanner() }
+        shell.onPasteAntigravityLink = { [weak self] in self?.pasteAntigravityLink() }
+        shell.onToggleAppRail = { [weak self] in self?.toggleAppRailHandler?($0) }
+        shell.onStatusBarStyleChanged = { [weak self] in self?.setNeedsStatusBarAppearanceUpdate() }
+        shell.onHeaderCollapsedChanged = { [weak self] _ in self?.scrollCollapseTracker.reset() }
+        shell.onHistoryVisibilityChanged = { [weak self] in self?.onChromeStateChanged?() }
         shell.history.settings = { [weak self] in self?.showSettings() }
         shell.history.newChat = { [weak self] in self?.newChat() }
         shell.history.website = { [weak self] in self?.setOriginal(true, history: true) }
         shell.history.refresh = { [weak self] in self?.scheduleRefresh(immediate: true, requested: true) }
         shell.history.select = { [weak self] in self?.openChat($0) }
         shell.setChat(isChat)
+        shell.hotPlatforms = hotPlatformsProvider?() ?? [platform]
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(downloadsDidChange),
@@ -181,6 +224,43 @@ final class GPTBrowserViewController: UIViewController {
         let wasVisible = shell.showsHistory
         shell.layout(width: frame.width, height: frame.height)
         if !wasVisible && shell.showsHistory { scheduleRefresh() }
+        if wasVisible != shell.showsHistory { onChromeStateChanged?() }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        shell.refreshAppearanceForTraitChange()
+    }
+
+    func syncHotPlatforms(_ platforms: [ChatPlatform]) {
+        shell.hotPlatforms = platforms
+    }
+
+    func setAppRailState(occupyingChrome: Bool, canShowRail: Bool) {
+        isAppRailOccupyingChrome = occupyingChrome
+        scrollCollapseTracker.reset()
+        shell.setAppRailState(occupyingChrome: occupyingChrome, canShowRail: canShowRail)
+    }
+
+    func toggleHistoryFromRail() {
+        shell.toggle()
+        onChromeStateChanged?()
+    }
+
+    func performBackOrHomeFromRail() {
+        if shell.canGoBack {
+            goBack()
+        } else if !platform.usesEnhancedChatSurface {
+            returnHome()
+        }
+    }
+
+    func reloadFromRail() {
+        reloadPage()
+    }
+
+    func buildQuickActionsMenu() -> UIMenu {
+        shell.buildQuickActionsMenu()
     }
 
     override func viewDidLayoutSubviews() {
@@ -253,8 +333,10 @@ final class GPTBrowserViewController: UIViewController {
         cancelRefresh()
         original = value
         automaticHistory = automatic
+        shell.isOriginalSite = value
         shell.closeDrawer()
         shell.setChat(!original && isChat)
+        onChromeStateChanged?()
         if value {
             requestPage(openingWebsite: history, requested: history)
         } else {
@@ -346,9 +428,11 @@ final class GPTBrowserViewController: UIViewController {
 
     private func configureSession() {
         cancelRefresh()
+        scrollCollapseTracker.reset()
         session.navigationDelegate = self
         session.progressDelegate = self
         session.contentDelegate = self
+        session.scrollDelegate = self
         session.permissionDelegate = self
         session.promptDelegate = self
         session.selectionActionDelegate = selectionController
@@ -357,6 +441,7 @@ final class GPTBrowserViewController: UIViewController {
         resumeURL = nil
         currentURL = initialURL
         updateUserAgent(for: initialURL)
+        applySessionSettings()
         windowID = platform.windowID()
         session.open(windowId: windowID)
         guard session.isOpen() else { showRecovery(); return }
@@ -396,7 +481,9 @@ final class GPTBrowserViewController: UIViewController {
     private func updateDownloadsItem() {
         let summary = downloadStore.summary()
         let highlighted = summary.activeCount > 0 || summary.hasUnviewedCompletedDownloads
+        hasDownloadsBadge = highlighted
         shell.setDownloads(highlighted)
+        onChromeStateChanged?()
     }
 
     private var watch: DispatchWorkItem?
@@ -441,10 +528,13 @@ final class GPTBrowserViewController: UIViewController {
             session.setFocused(active)
         }
         if active {
+            scrollCollapseTracker.reset()
             shell.history.setPrivacyRedacted(false)
             view.setNeedsLayout()
             view.layoutIfNeeded()
             syncViewport()
+            setNeedsStatusBarAppearanceUpdate()
+            onChromeStateChanged?()
             if isChat && !waitingForPaint { scheduleRefresh() }
         }
     }
@@ -463,6 +553,8 @@ final class GPTBrowserViewController: UIViewController {
         progressHideJob = nil
         shell.closeDrawer()
         shell.history.reset()
+        shell.setPageBackgroundColor(nil, animated: false)
+        scrollCollapseTracker.reset()
         if !platform.usesEnhancedChatSurface {
             resumeURL = platform.safeResumeURL(from: currentURL)
         }
@@ -506,18 +598,43 @@ final class GPTBrowserViewController: UIViewController {
         session.load(platform.homeURL.absoluteString)
     }
 
-    private func toggleDesktopMode() {
-        guard !platform.usesEnhancedChatSurface else { return }
-        prefersDesktopMode.toggle()
+    private func setDesktopMode(_ enabled: Bool) {
+        guard !platform.usesEnhancedChatSurface, prefersDesktopMode != enabled else { return }
+        prefersDesktopMode = enabled
         GPTDesktopModeStore.setPrefersDesktop(prefersDesktopMode, for: platform)
         shell.prefersDesktopMode = prefersDesktopMode
         updateUserAgent(for: currentURL)
         reloadPage()
     }
 
-    private func toggleKeepAwake() {
-        let next = !MiniIdleTimerCoordinator.shared.isUserKeepAwakeEnabled
-        MiniIdleTimerCoordinator.shared.setUserKeepAwake(next)
+    private func toggleDesktopMode() {
+        setDesktopMode(!prefersDesktopMode)
+    }
+
+    private func applyPageZoom(_ level: Int) {
+        let normalized = MiniPageZoom.clamped(level)
+        MiniPageZoom.setLevel(normalized, for: platform)
+        pageZoomLevel = normalized
+        shell.pageZoomLevel = normalized
+        applySessionSettings()
+    }
+
+    private func applySessionSettings() {
+        let currentSettings = session.settings
+        session.updateSettings(
+            GeckoSessionSettings(
+                websiteMode: makeWebsiteModeSetting(for: activeUserAgentConfiguration),
+                pageZoom: PageZoomSetting(level: pageZoomLevel),
+                language: currentSettings.language
+            )
+        )
+    }
+
+    private func openLoginPage() {
+        guard session.isOpen() else { configureSession(); return }
+        authenticationFlowActive = true
+        startWatchdog()
+        session.load(platform.loginURL.absoluteString)
     }
 
     private func presentQRScanner() {
@@ -586,76 +703,103 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     @objc private func showSettings() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        guard presentedViewController == nil else { return }
         shell.closeDrawer()
         view.endEditing(true)
-        let subtitle = (currentURL.host ?? platform.title)
-            + (platform.usesEnhancedChatSurface ? "" : (prefersDesktopMode ? " · 桌面版" : " · 移动版"))
-        let alert = UIAlertController(title: "MiniChat " + version, message: subtitle, preferredStyle: .actionSheet)
-        if let pop = alert.popoverPresentationController {
-            let anchor = shell.settingsAnchorView
-            pop.sourceView = anchor
-            pop.sourceRect = anchor.bounds
-        }
-
-        if platform == .antigravity {
-            alert.addAction(UIAlertAction(title: "返回控制台首页", style: .default) { [weak self] _ in
-                self?.returnHome()
-            })
-            alert.addAction(UIAlertAction(title: "扫码接管对话 / 配对（可选）", style: .default) { [weak self] _ in
-                self?.presentQRScanner()
-            })
-            alert.addAction(UIAlertAction(title: "粘贴远程链接（/r/）", style: .default) { [weak self] _ in
-                self?.pasteAntigravityLink()
-            })
-        }
-
-        if shell.canGoBack {
-            alert.addAction(UIAlertAction(title: "返回上一页", style: .default) { [weak self] _ in self?.goBack() })
-        }
-        if !platform.usesEnhancedChatSurface && shell.canGoForward {
-            alert.addAction(UIAlertAction(title: "前进下一页", style: .default) { [weak self] _ in self?.goForward() })
-        }
-
-        if platform.usesEnhancedChatSurface {
-            if isChat {
-                alert.addAction(UIAlertAction(title: original ? "恢复 MiniChat 界面" : "网站原貌与模型选择", style: .default) { [weak self] _ in
-                    guard let self else { return }
-                    self.setOriginal(!self.original)
-                })
-            }
-            alert.addAction(UIAlertAction(title: platform.title + " 新对话", style: .default) { [weak self] _ in self?.newChat() })
-        } else {
-            if platform != .antigravity {
-                alert.addAction(UIAlertAction(title: "返回 \(platform.shortTitle) 首页", style: .default) { [weak self] _ in
-                    self?.returnHome()
-                })
-            }
-            alert.addAction(UIAlertAction(title: prefersDesktopMode ? "切换为移动版视图" : "切换为桌面版视图", style: .default) { [weak self] _ in
-                self?.toggleDesktopMode()
-            })
-            let keepAwakeOn = MiniIdleTimerCoordinator.shared.isUserKeepAwakeEnabled
-            alert.addAction(UIAlertAction(title: keepAwakeOn ? "保持屏幕常亮：已开启" : "保持屏幕常亮：已关闭", style: .default) { [weak self] _ in
-                self?.toggleKeepAwake()
-            })
-            alert.addAction(UIAlertAction(title: "清理本站缓存（保留登录）", style: .default) { [weak self] _ in
+        let actions = MiniSettingsActions(
+            fetchSnapshot: { [weak self] in
+                guard let self else {
+                    return MiniSettingsSnapshot(
+                        platform: .chatGPT,
+                        device: .phone,
+                        hostDisplay: "",
+                        pageZoomLevel: MiniPageZoom.defaultLevel,
+                        prefersDesktopMode: false,
+                        defaultCollapsedHeader: false,
+                        autoCollapseOnScroll: false,
+                        prefersAppRail: false,
+                        keepAwake: false,
+                        isInChat: false,
+                        isOriginalSite: false,
+                        hotPlatforms: [],
+                        poolCapacity: 2,
+                        hasActiveOrUnreadDownloads: false,
+                        appVersion: "",
+                        reynardVersion: "",
+                        geckoVersion: ""
+                    )
+                }
+                let info = Bundle.main.infoDictionary
+                return MiniSettingsSnapshot(
+                    platform: self.platform,
+                    device: self.userAgentPolicy.device,
+                    hostDisplay: self.currentURL.host ?? self.platform.homeURL.host ?? self.platform.title,
+                    pageZoomLevel: self.pageZoomLevel,
+                    prefersDesktopMode: self.prefersDesktopMode,
+                    defaultCollapsedHeader: MiniChromePreferences.defaultCollapsed(for: self.platform),
+                    autoCollapseOnScroll: MiniChromePreferences.autoCollapseOnScroll(),
+                    prefersAppRail: MiniChromePreferences.prefersAppRail(),
+                    keepAwake: MiniIdleTimerCoordinator.shared.isUserKeepAwakeEnabled,
+                    isInChat: self.isChat,
+                    isOriginalSite: self.original,
+                    hotPlatforms: self.hotPlatformsProvider?() ?? [self.platform],
+                    poolCapacity: self.poolCapacityProvider?() ?? 2,
+                    hasActiveOrUnreadDownloads: self.hasDownloadsBadge,
+                    appVersion: info?["CFBundleShortVersionString"] as? String ?? "",
+                    reynardVersion: info?["MiniReynardVersion"] as? String ?? "",
+                    geckoVersion: info?["MiniGeckoVersion"] as? String ?? ""
+                )
+            },
+            onChangePageZoom: { [weak self] level in
+                self?.applyPageZoom(level)
+            },
+            onToggleDesktopMode: { [weak self] enabled in
+                self?.setDesktopMode(enabled)
+            },
+            onToggleDefaultCollapsed: { [weak self] collapsed in
+                self?.shell.setHeaderCollapsed(collapsed, animated: true, persist: true)
+            },
+            onToggleOriginalSite: { [weak self] enabled in
+                self?.setOriginal(enabled)
+            },
+            onToggleAutoCollapseOnScroll: { [weak self] enabled in
+                MiniChromePreferences.setAutoCollapseOnScroll(enabled)
+                self?.scrollCollapseTracker.reset()
+            },
+            onToggleAppRail: { [weak self] enabled in
+                self?.toggleAppRailHandler?(enabled)
+            },
+            onToggleKeepAwake: { enabled in
+                MiniIdleTimerCoordinator.shared.setUserKeepAwake(enabled)
+            },
+            onReleaseBackgroundSessions: { [weak self] in
+                self?.releaseBackgroundSessionsHandler?()
+            },
+            onLogin: { [weak self] in
+                self?.openLoginPage()
+            },
+            onOpenDownloads: { [weak self] in
+                self?.showDownloads()
+            },
+            onClearSiteCache: { [weak self] in
                 self?.clearSiteCache()
-            })
+            },
+            onResetSitePermissions: { [weak self] in
+                self?.resetSitePermissions()
+            },
+            onCheckUpdates: {
+                MiniUpdates.openReleases()
+            }
+        )
+        let settings = MiniSettingsViewController(actions: actions)
+        let navigation = UINavigationController(rootViewController: settings)
+        if userAgentPolicy.device == .tablet {
+            navigation.modalPresentationStyle = .formSheet
+            navigation.preferredContentSize = CGSize(width: 540, height: 680)
+        } else {
+            navigation.modalPresentationStyle = .pageSheet
         }
-
-        alert.addAction(UIAlertAction(title: "登录 " + platform.shortTitle, style: .default) { [weak self] _ in
-            guard let self else { return }
-            guard self.session.isOpen() else { self.configureSession(); return }
-            self.authenticationFlowActive = true
-            self.startWatchdog()
-            self.session.load(self.platform.loginURL.absoluteString)
-        })
-        alert.addAction(UIAlertAction(title: "刷新当前页面", style: .default) { [weak self] _ in self?.reloadPage() })
-        alert.addAction(UIAlertAction(title: "重置站点权限", style: .default) { [weak self] _ in self?.resetSitePermissions() })
-        alert.addAction(UIAlertAction(title: "查看下载", style: .default) { [weak self] _ in self?.showDownloads() })
-        alert.addAction(UIAlertAction(title: "查看更新", style: .default) { _ in MiniUpdates.openReleases() })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(alert, animated: true)
+        present(navigation, animated: true)
     }
 
     private func resetSitePermissions() {
@@ -726,15 +870,7 @@ final class GPTBrowserViewController: UIViewController {
         )
         guard configuration != activeUserAgentConfiguration else { return }
         activeUserAgentConfiguration = configuration
-
-        let currentSettings = session.settings
-        session.updateSettings(
-            GeckoSessionSettings(
-                websiteMode: makeWebsiteModeSetting(for: configuration),
-                pageZoom: currentSettings.pageZoom,
-                language: currentSettings.language
-            )
-        )
+        applySessionSettings()
     }
 
     private func openInDefaultBrowserOnce(_ url: URL) {
@@ -804,10 +940,12 @@ extension GPTBrowserViewController: NavigationDelegate {
         let previous = currentURL
         currentURL = url
         cancelRefresh()
+        scrollCollapseTracker.reset()
         if platform.usesEnhancedChatSurface {
             if automaticHistory && previous != url && isChat {
                 original = false
                 automaticHistory = false
+                shell.isOriginalSite = false
             }
             if !isChat || platform.startPage(from: previous) != platform.startPage(from: url) {
                 shell.history.reset()
@@ -823,10 +961,12 @@ extension GPTBrowserViewController: NavigationDelegate {
         if policy.completesAuthenticationFlow(url) {
             authenticationFlowActive = false
         }
+        onChromeStateChanged?()
     }
 
     func onCanGoBack(session: GeckoSession, canGoBack: Bool) {
         shell.canGoBack = canGoBack
+        onChromeStateChanged?()
     }
 
     func onCanGoForward(session: GeckoSession, canGoForward: Bool) {
@@ -888,7 +1028,8 @@ extension GPTBrowserViewController: NavigationDelegate {
                 initialURL: url,
                 windowId: windowId,
                 device: userAgentPolicy.device,
-                prefersDesktopMode: prefersDesktopMode
+                prefersDesktopMode: prefersDesktopMode,
+                pageZoomLevel: pageZoomLevel
             )
             activeModalSession = modal
             modal.onDismissed = { [weak self] in
@@ -924,6 +1065,7 @@ extension GPTBrowserViewController: NavigationDelegate {
 extension GPTBrowserViewController: ProgressDelegate {
     func onPageStart(session: GeckoSession, url: String) {
         cancelRefresh()
+        scrollCollapseTracker.reset()
         progressHideJob?.cancel()
         progressHideJob = nil
         shell.history.reset()
@@ -1023,7 +1165,23 @@ extension GPTBrowserViewController: PermissionEmbedderDelegate {
     }
 }
 
+extension GPTBrowserViewController: ScrollDelegate {
+    func onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+        guard active,
+              MiniChromePreferences.autoCollapseOnScroll(),
+              !shell.drawerVisible,
+              !isAppRailOccupyingChrome else { return }
+        if let shouldCollapse = scrollCollapseTracker.update(scrollY: scrollY, isCollapsed: shell.isCollapsed) {
+            shell.setHeaderCollapsed(shouldCollapse, animated: true, persist: false)
+        }
+    }
+}
+
 extension GPTBrowserViewController: ContentDelegate {
+    func onPageBackgroundColorChange(session: GeckoSession, color: UIColor) {
+        shell.setPageBackgroundColor(color, animated: true)
+    }
+
     func onSlowScript(session: GeckoSession, scriptFileName: String) async -> SlowScriptResponse {
         .resume
     }

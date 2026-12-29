@@ -157,14 +157,106 @@ precondition(MiniDeepLink.parse(URL(string: "https://minichat.example/open/drive
 // LRU session pool tracker
 var pool = SessionPoolTracker(capacity: 2)
 precondition(pool.activate(.chatGPT).isEmpty)
+precondition(pool.isHot(.chatGPT) && !pool.isHot(.gemini))
+precondition(pool.hotNeighbor(from: .chatGPT, step: 1) == nil)
+precondition(pool.hotNeighbor(from: .chatGPT, step: -1) == nil)
 precondition(pool.activate(.antigravity).isEmpty)
+precondition(pool.hotNeighbor(from: .chatGPT, step: 1) == .antigravity)
+precondition(pool.hotNeighbor(from: .chatGPT, step: -1) == .antigravity)
+precondition(pool.hotNeighbor(from: .antigravity, step: 1) == .chatGPT)
 precondition(pool.activate(.googleDrive) == [.chatGPT])
 precondition(pool.activeOrder == [.googleDrive, .antigravity])
+precondition(pool.hotNeighbor(from: .googleDrive, step: 1) == .antigravity)
 precondition(pool.activate(.antigravity).isEmpty)
 precondition(pool.activate(.googlePhotos) == [.googleDrive])
 precondition(pool.evictBackground(keeping: .googlePhotos) == [.antigravity])
 precondition(pool.activeOrder == [.googlePhotos])
-print("PASS: safe resume URLs, Antigravity pairing link parser, minichat:// deep links and LRU session pool")
+precondition(pool.hotNeighbor(from: .googlePhotos, step: 1) == nil)
+
+var threePool = SessionPoolTracker(capacity: 3)
+_ = threePool.activate(.googlePhotos)
+_ = threePool.activate(.chatGPT)
+_ = threePool.activate(.antigravity)
+precondition(threePool.hotNeighbor(from: .chatGPT, step: 1) == .antigravity)
+precondition(threePool.hotNeighbor(from: .antigravity, step: 1) == .googlePhotos)
+precondition(threePool.hotNeighbor(from: .googlePhotos, step: 1) == .chatGPT)
+precondition(threePool.hotNeighbor(from: .chatGPT, step: -1) == .googlePhotos)
+
+// Shortcut URL round-trip
+for platform in ChatPlatform.allCases {
+    let parsed = URL(string: platform.shortcutURLString).flatMap(MiniDeepLink.parse)
+    precondition(parsed == MiniDeepLink(platform: platform, targetURL: nil), platform.shortcutURLString)
+}
+
+// Per-app page zoom, chrome collapse preferences, capsule snapping, scroll collapse & header tone
+let prefSuite = "test.prefs." + UUID().uuidString
+let prefDefaults = UserDefaults(suiteName: prefSuite)!
+precondition(MiniPageZoom.level(for: .chatGPT, in: prefDefaults) == 100)
+MiniPageZoom.setLevel(125, for: .googleDrive, in: prefDefaults)
+MiniPageZoom.setLevel(10, for: .googlePhotos, in: prefDefaults)
+MiniPageZoom.setLevel(999, for: .antigravity, in: prefDefaults)
+precondition(MiniPageZoom.level(for: .googleDrive, in: prefDefaults) == 125)
+precondition(MiniPageZoom.level(for: .googlePhotos, in: prefDefaults) == 50)
+precondition(MiniPageZoom.level(for: .antigravity, in: prefDefaults) == 200)
+precondition(MiniPageZoom.level(for: .chatGPT, in: prefDefaults) == 100)
+MiniPageZoom.setLevel(100, for: .googleDrive, in: prefDefaults)
+precondition(prefDefaults.object(forKey: MiniPageZoom.keyPrefix + ChatPlatform.googleDrive.rawValue) == nil)
+precondition(MiniPageZoom.step(from: 100, delta: 1) == 110)
+precondition(MiniPageZoom.step(from: 100, delta: -1) == 90)
+precondition(MiniPageZoom.step(from: 50, delta: -1) == 50)
+precondition(MiniPageZoom.step(from: 200, delta: 1) == 200)
+
+precondition(MiniChromePreferences.defaultCollapsed(for: .googlePhotos, in: prefDefaults) == false)
+MiniChromePreferences.setDefaultCollapsed(true, for: .googlePhotos, in: prefDefaults)
+precondition(MiniChromePreferences.defaultCollapsed(for: .googlePhotos, in: prefDefaults) == true)
+precondition(MiniChromePreferences.defaultCollapsed(for: .chatGPT, in: prefDefaults) == false)
+MiniChromePreferences.setDefaultCollapsed(false, for: .googlePhotos, in: prefDefaults)
+precondition(MiniChromePreferences.defaultCollapsed(for: .googlePhotos, in: prefDefaults) == false)
+
+precondition(MiniChromePreferences.autoCollapseOnScroll(in: prefDefaults) == false)
+MiniChromePreferences.setAutoCollapseOnScroll(true, in: prefDefaults)
+precondition(MiniChromePreferences.autoCollapseOnScroll(in: prefDefaults) == true)
+
+precondition(MiniChromePreferences.prefersAppRail(in: prefDefaults) == true)
+MiniChromePreferences.setPrefersAppRail(false, in: prefDefaults)
+precondition(MiniChromePreferences.prefersAppRail(in: prefDefaults) == false)
+
+let savedAnchor = MiniCapsuleAnchor(edge: .leading, ratio: 0.35)
+MiniChromePreferences.setCapsuleAnchor(savedAnchor, in: prefDefaults)
+let loadedAnchor = MiniChromePreferences.capsuleAnchor(in: prefDefaults)
+precondition(loadedAnchor.edge == .leading && abs(loadedAnchor.ratio - 0.35) < 0.001)
+precondition(MiniCapsuleAnchor.decode("invalid") == .default)
+prefDefaults.removePersistentDomain(forName: prefSuite)
+
+let safeRect = CGRect(x: 0, y: 47, width: 375, height: 731)
+let capSize = CGSize(width: 60, height: 30)
+let defaultPt = MiniCapsuleSnapper.center(for: .default, in: safeRect, capsuleSize: capSize)
+precondition(abs(defaultPt.x - (safeRect.maxX - MiniCapsuleSnapper.edgeInset - capSize.width / 2)) < 0.5)
+let snapLeft = MiniCapsuleSnapper.snap(center: CGPoint(x: 40, y: 260), in: safeRect, capsuleSize: capSize)
+precondition(snapLeft.anchor.edge == .leading && abs(snapLeft.center.x - (safeRect.minX + MiniCapsuleSnapper.edgeInset + capSize.width / 2)) < 0.5)
+let snapTop = MiniCapsuleSnapper.snap(center: CGPoint(x: 190, y: 55), in: safeRect, capsuleSize: capSize)
+precondition(snapTop.anchor.edge == .top && abs(snapTop.center.y - (safeRect.minY + MiniCapsuleSnapper.topInset + capSize.height / 2)) < 0.5)
+let snapBottomClamped = MiniCapsuleSnapper.snap(center: CGPoint(x: 360, y: 900), in: safeRect, capsuleSize: capSize)
+precondition(snapBottomClamped.anchor.edge == .trailing && snapBottomClamped.center.y <= safeRect.maxY - MiniCapsuleSnapper.bottomClearance - capSize.height / 2 + 0.5)
+
+var scrollTracker = MiniScrollCollapseTracker()
+precondition(scrollTracker.update(scrollY: 0, isCollapsed: false) == nil)
+precondition(scrollTracker.update(scrollY: -20, isCollapsed: false) == nil)
+precondition(scrollTracker.update(scrollY: 30, isCollapsed: false) == nil)
+precondition(scrollTracker.update(scrollY: 60, isCollapsed: false) == true)
+precondition(scrollTracker.update(scrollY: 120, isCollapsed: true) == nil)
+precondition(scrollTracker.update(scrollY: 100, isCollapsed: true) == nil)
+precondition(scrollTracker.update(scrollY: 70, isCollapsed: true) == false)
+precondition(scrollTracker.update(scrollY: 160, isCollapsed: false) == true)
+precondition(scrollTracker.update(scrollY: 10, isCollapsed: true) == false)
+scrollTracker.reset()
+precondition(scrollTracker.update(scrollY: 300, isCollapsed: false) == nil)
+
+precondition(MiniHeaderTone.classify(red: 1, green: 1, blue: 1, alpha: 1) == .lightBackground)
+precondition(MiniHeaderTone.classify(red: 0.08, green: 0.08, blue: 0.1, alpha: 1) == .darkBackground)
+precondition(MiniHeaderTone.classify(red: 1, green: 1, blue: 1, alpha: 0.2) == nil)
+
+print("PASS: safe resume URLs, Antigravity pairing link parser, minichat:// deep links, LRU hot-swipe pool, page zoom, chrome preferences, capsule snapper and scroll collapse")
 
 // User agent policies across phone/tablet, chat/google apps and desktop mode
 for device in [ChatDevice.phone, .tablet] {

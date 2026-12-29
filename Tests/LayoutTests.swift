@@ -79,4 +79,79 @@ func testChatLayout() {
         }
     }
     print("PASS: 80 Auto Layout cases for phone/tablet, chat narrow vs full-width web apps, pinned/overlay sidebars and keyboard changes")
+    testImmersiveAndAppRailLayout()
+}
+
+@MainActor
+private func testImmersiveAndAppRailLayout() {
+    precondition(ChatDevice.phone.canShowAppRail(width: 812) == false)
+    precondition(ChatDevice.tablet.canShowAppRail(width: 744) == false)
+    precondition(ChatDevice.tablet.canShowAppRail(width: 375) == false)
+    precondition(ChatDevice.tablet.canShowAppRail(width: 1133) == true)
+    precondition(ChatDevice.tablet.canShowAppRail(width: 1024) == true)
+
+    for (width, height, railEnabled, expectedRail) in [
+        (CGFloat(1133), CGFloat(744), true, true),
+        (CGFloat(1024), CGFloat(768), true, true),
+        (CGFloat(1133), CGFloat(744), false, false),
+        (CGFloat(744), CGFloat(1133), true, false),
+        (CGFloat(375), CGFloat(744), true, false),
+    ] {
+        let showRail = ChatDevice.tablet.canShowAppRail(width: width) && railEnabled
+        precondition(showRail == expectedRail)
+        let contentW = ChatDevice.tablet.contentWidth(for: width, appRailActive: showRail)
+        let canvas = Canvas(frame: NSRect(x: 0, y: 0, width: contentW, height: height))
+        let root = Canvas(frame: canvas.frame)
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(canvas)
+
+        let page = NSView()
+        let bar = NSView()
+        let safe = NSLayoutGuide()
+        let keyboard = NSLayoutGuide()
+        for child in [page, bar] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            canvas.addSubview(child)
+        }
+        canvas.addLayoutGuide(safe)
+        canvas.addLayoutGuide(keyboard)
+
+        let pinned = ChatDevice.tablet.canPin(width: contentW)
+        let sidebarW: CGFloat = pinned ? ChatDevice.tablet.sidebarWidth(contentW) : 0
+        let barHeight = bar.heightAnchor.constraint(equalToConstant: showRail ? 0 : ChatDevice.standardHeaderHeight)
+        let kbTop = keyboard.topAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -20)
+
+        NSLayoutConstraint.activate([
+            canvas.leftAnchor.constraint(equalTo: root.leftAnchor),
+            canvas.topAnchor.constraint(equalTo: root.topAnchor),
+            canvas.widthAnchor.constraint(equalToConstant: contentW),
+            canvas.heightAnchor.constraint(equalToConstant: height),
+            safe.leftAnchor.constraint(equalTo: canvas.leftAnchor, constant: sidebarW),
+            safe.rightAnchor.constraint(equalTo: canvas.rightAnchor),
+            safe.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 24),
+            safe.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -20),
+            keyboard.leftAnchor.constraint(equalTo: canvas.leftAnchor),
+            keyboard.rightAnchor.constraint(equalTo: canvas.rightAnchor),
+            keyboard.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+            kbTop,
+            barHeight,
+        ])
+        ChatDevice.tablet.constrain(page, inside: safe, header: bar, keyboard: keyboard, constrainPhoneWidth: false)
+
+        // 验证 Rail 接管（barHeight=0）与沉浸折叠（barHeight=0）均完整释放顶部高度且支持键盘避让
+        for collapseHeader in [false, true] {
+            barHeight.constant = (showRail || collapseHeader) ? 0 : ChatDevice.standardHeaderHeight
+            for overlap: CGFloat in [20, 260, 20] {
+                kbTop.constant = -overlap
+                root.layoutSubtreeIfNeeded()
+                let frame = page.frame
+                precondition(!page.hasAmbiguousLayout)
+                let expectedTop: CGFloat = (showRail || collapseHeader) ? 24 : 70
+                precondition(abs(frame.minY - expectedTop) < 1, "Unexpected immersive top \(frame)")
+                precondition(abs(frame.width - (contentW - sidebarW)) < 1, "Unexpected rail content width \(frame)")
+                precondition(abs(frame.maxY - (height - max(20, overlap))) < 1, "Unexpected immersive bottom \(frame)")
+            }
+        }
+    }
+    print("PASS: immersive collapsed header & iPad 54pt App Rail Auto Layout cases")
 }

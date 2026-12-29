@@ -37,7 +37,8 @@ final class ModalSessionViewController: UIViewController {
         initialURL: URL?,
         windowId: String,
         device: ChatDevice,
-        prefersDesktopMode: Bool
+        prefersDesktopMode: Bool,
+        pageZoomLevel: Int = MiniPageZoom.defaultLevel
     ) {
         self.platform = platform
         self.policy = GPTNavigationPolicy(platform)
@@ -66,7 +67,7 @@ final class ModalSessionViewController: UIViewController {
         self.session = GeckoSession(
             settings: GeckoSessionSettings(
                 websiteMode: initWebsiteMode,
-                pageZoom: .default,
+                pageZoom: PageZoomSetting(level: MiniPageZoom.clamped(pageZoomLevel)),
                 language: LanguageSetting(codes: ["zh-CN", "zh", "en"])
             )
         )

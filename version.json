@@ -1,5 +1,5 @@
 {
-  "shell": "2.0.0",
-  "buildRevision": 8,
-  "localizedDescription": "升级为低版本 iOS 现代应用容器：新增 Antigravity（同 Google 账号直连云端与远程电脑，含单层模态 OAuth 子窗与可选扫码/粘贴 /r/ 接管）、Google 云端硬盘（文件夹上传）与 Google 相册（原图上传 + 一键存系统相册），与 Gemini 共享 Google 容器免重复登录；新增 iPhone/iPad 自适应顶栏与全宽显示、桌面版切换、LRU 内存池与 minichat:// 快捷启动。"
+  "shell": "2.1.0",
+  "buildRevision": 9,
+  "localizedDescription": "UI 架构与交互体验重构：新增可折叠沉浸顶栏（贴边可拖拽半透明迷你悬浮胶囊、按应用记忆默认折叠态、可选滚动自动折叠、顶栏背景与状态栏自适应网页底色）；ActionSheet 拆分为高频 UIMenu + 原生分组设置页（单应用实时 pageZoom 缩放、桌面版、沉浸模式、内存池热驻留状态查看与一键释放、快捷指令 URL 复制）；新增顶栏左右轻扫热驻留秒切与切换菜单运行状态标识；iPad mini 6 横屏新增可折叠 54pt 左侧 App Rail（释放顶部横栏高度，窄屏自动回落）。"
 }

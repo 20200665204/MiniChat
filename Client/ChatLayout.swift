@@ -12,7 +12,18 @@ typealias ChatGuide = UILayoutGuide
 enum ChatDevice {
     case phone, tablet
 
+    static let appRailWidth: CGFloat = 54
+    static let railMinimumWidth: CGFloat = 900
+    static let standardHeaderHeight: CGFloat = 46
+    static let compactHeaderHeight: CGFloat = 40
+
     func canPin(width: CGFloat) -> Bool { self == .tablet && width >= 900 }
+
+    func canShowAppRail(width: CGFloat) -> Bool { self == .tablet && width >= Self.railMinimumWidth }
+
+    func contentWidth(for totalWidth: CGFloat, appRailActive: Bool) -> CGFloat {
+        max(0, totalWidth - (appRailActive ? Self.appRailWidth : 0))
+    }
 
     func sidebarWidth(_ width: CGFloat) -> CGFloat {
         if canPin(width: width) { return min(320, max(254, (width * 0.26).rounded())) }

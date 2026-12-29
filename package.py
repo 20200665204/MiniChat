@@ -58,7 +58,10 @@ def check_layout_support(data):
                    b'https://antigravity.google.com/', b'https://drive.google.com/drive/my-drive',
                    b'https://photos.google.com/', b'ModalSessionViewController',
                    b'AntigravityQRScannerViewController', b'filesInWebKitDirectory',
-                   b'scene:openURLContexts:'):
+                   b'scene:openURLContexts:', b'MiniChat.pageZoom.', b'MiniChat.collapsedHeader.',
+                   b'MiniChat.autoCollapseOnScroll', b'MiniChat.tabletAppRailEnabled',
+                   b'MiniChat.floatingCapsuleAnchor', b'MiniSettingsViewController',
+                   b'MiniAppRailView'):
         require(marker in data,'Recompile the device-aware client, missing '+marker.decode())
 
 def prepare_ui(tag):

@@ -164,6 +164,10 @@ extension ChatPlatform {
         }
     }
 
+    var shortcutURLString: String {
+        "minichat://open/\(urlSlug)"
+    }
+
     // Safe in-memory restoration target after LRU or memory-pressure suspension.
     // Strips queries and fragments so tokens or private params are never retained.
     func safeResumeURL(from page: URL?) -> URL {
@@ -291,6 +295,21 @@ struct SessionPoolTracker: Equatable {
         let evicted = activeOrder.filter { $0 != current }
         activeOrder = current.map { [$0] } ?? []
         return evicted
+    }
+
+    func isHot(_ platform: ChatPlatform) -> Bool {
+        activeOrder.contains(platform)
+    }
+
+    // 在热驻留应用间左右轻扫秒切；仅 1 个热会话时返回 nil，避免意外触发冷启动。
+    func hotNeighbor(from current: ChatPlatform, step: Int) -> ChatPlatform? {
+        guard step != 0, activeOrder.count >= 2 else { return nil }
+        let ordered = ChatPlatform.allCases.filter { activeOrder.contains($0) }
+        guard ordered.count >= 2, let index = ordered.firstIndex(of: current) else { return nil }
+        let count = ordered.count
+        let targetIndex = ((index + step) % count + count) % count
+        let candidate = ordered[targetIndex]
+        return candidate == current ? nil : candidate
     }
 }
 

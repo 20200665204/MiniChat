@@ -9,6 +9,11 @@
 ### 安装与使用
 
 - 面向 iPhone 13 mini（iOS 15.6.1）和 iPad mini 6（iPadOS 16.6）。这是实验构建，尚未完成这两款设备的真机验证。
+- **0.26.109**（`shell 2.1.0`）专注 UI 交互重构与大/小屏沉浸体验：
+  - **可折叠沉浸顶栏与底色自适应**：顶栏支持一键收起或开启「滚动自动折叠」，折叠后贴边显示可拖拽吸附的半透明迷你悬浮胶囊（轻点展开、长按弹出带热驻留状态的应用切换菜单），按应用独立记忆默认折叠状态；顶栏背景、图标与状态栏自动适配网页底色（`onPageBackgroundColorChange`）。
+  - **精简高频 UIMenu + 原生分组设置页**：右上角「…」改为精简高频 `UIMenu`（收起顶栏、快速缩放、桌面版/网站原貌、刷新/首页、Antigravity 扫码与粘贴 `/r/`、下载与设置），展开「设置…」进入 `.insetGrouped` 原生分组设置页，集中管理单应用实时 `pageZoom` 缩放（50%–200% 无需刷新）、桌面版、默认折叠、滚动自动折叠、iPad 左侧应用栏、内存池热驻留状态查看与一键释放后台会话，以及 5 个应用的 `minichat://open/<slug>` 快捷指令一键复制。
+  - **热驻留秒切与运行标识**：顶栏左右轻扫可在热驻留应用间秒切（仅 1 个热会话时不触发冷启动并轻震提示），应用切换菜单与 App Rail 实时标注当前运行及后台热驻留状态。
+  - **iPad mini 6 横屏可折叠 54pt 左侧 App Rail**：横屏宽屏（≥900pt）自动显示左侧 54pt 应用栏并完全释放顶部 46pt 横栏高度，底部收纳历史侧栏、返回/首页、刷新、高频更多菜单与一键收起按钮；竖屏或分屏窄屏自动回落为移动折叠态。
 - **0.26.108** 升级为低版本 iOS 现代应用容器（`shell 2.0.0`）：在完整保留 ChatGPT / Gemini 原有体验的基础上，新增 **Antigravity**（贴近最新 Antigravity Mobile iOS 手机端交互：同 Google 账号直连云端代理与已开启 Remote Control 的电脑，首页直达控制台，菜单内提供可选扫码/粘贴 `/r/` 快捷接管对话及单层模态 OAuth/Drive Picker 子窗口）、**Google 云端硬盘**（支持文件夹上传、Docs/Sheets/Slides 在线预览与系统「文件」App 共享）与 **Google 相册**（支持保留原图/原视频上传、下载后一键保存到系统相册）；与 Gemini 共享持久化 Google 容器免重复登录，新增 iPhone/iPad 自适应顶栏与全宽显示、按应用切换桌面版/移动版、保持屏幕常亮、单站清缓存、LRU 双会话内存池与 `minichat://` 快捷启动。
 - 轻点顶部应用名称可按分组切换 **ChatGPT / Gemini / Antigravity / Google 云端硬盘 / Google 相册**。ChatGPT 与 Gemini 保持原有增强聊天外壳（iPhone 左滑/点左上角打开历史，横屏阅读区最宽 599 点；iPad 宽屏 ≥900 点左右分栏）。Antigravity、Google 云端硬盘与 Google 相册使用纯净应用外壳，在 iPhone 横屏与 iPad 上均解除 599 点限制全宽显示；iPad 宽屏顶栏自动展开前进与移动/桌面版快捷按钮，左边缘右滑可返回上一页。
 - **主屏独立图标快捷启动**：配合 iOS「快捷指令」打开 URL，支持 `minichat://open/chatgpt`、`minichat://open/gemini`、`minichat://open/antigravity`（可选 `?url=https%3A%2F%2Fantigravity.google.com%2Fr%2F...`）、`minichat://open/drive`、`minichat://open/photos`，无需安装多份 GeckoView 即可在主屏一键直达对应应用。
