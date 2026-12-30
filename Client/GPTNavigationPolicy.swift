@@ -101,10 +101,18 @@ enum ChatPlatform: String, CaseIterable {
         !usesEnhancedChatSurface
     }
 
-    var prefersGoogleMobileCompatUA: Bool {
+    var preconnectURLs: [String] {
         switch self {
-        case .antigravity, .googleDrive, .googlePhotos: return true
-        case .chatGPT, .gemini: return false
+        case .chatGPT:
+            return ["https://chatgpt.com", "https://cdn.oaistatic.com"]
+        case .gemini:
+            return ["https://gemini.google.com", "https://www.gstatic.com"]
+        case .antigravity:
+            return ["https://antigravity.google.com", "https://www.gstatic.com"]
+        case .googleDrive:
+            return ["https://drive.google.com", "https://www.gstatic.com"]
+        case .googlePhotos:
+            return ["https://photos.google.com", "https://www.gstatic.com", "https://lh3.googleusercontent.com"]
         }
     }
 

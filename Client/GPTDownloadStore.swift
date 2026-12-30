@@ -134,6 +134,12 @@ final class GPTDownloadStore {
     private var activeDownloads: [String: ActiveDownload] = [:]
     private var hasUnviewedCompletedDownloads = false
     private var lastProgressNotification = Date.distantPast
+    private var didLoadRecords = false
+
+    // 供顶栏/胶囊/App Rail 读取红点状态，零磁盘 stat() 开销
+    var hasHighlightBadge: Bool {
+        !activeDownloads.isEmpty || hasUnviewedCompletedDownloads
+    }
 
     private init() {
         guard let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first,
@@ -149,18 +155,48 @@ final class GPTDownloadStore {
             .appendingPathComponent("ReynardGPT", isDirectory: true)
         manifestURL = metadataDirectory.appendingPathComponent("Downloads.json")
 
-        try? fileManager.createDirectory(
-            at: downloadsDirectory,
-            withIntermediateDirectories: true
-        )
-        try? fileManager.createDirectory(
-            at: metadataDirectory,
-            withIntermediateDirectories: true
-        )
-        loadRecords()
+        let downloadsDir = downloadsDirectory
+        let metadataDir = metadataDirectory
+        let manifest = manifestURL
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: metadataDir, withIntermediateDirectories: true)
+            var loaded: [Record] = []
+            var pruned = false
+            if let data = try? Data(contentsOf: manifest),
+               let decoded = try? JSONDecoder().decode([Record].self, from: data) {
+                loaded = decoded.filter { record in
+                    fm.fileExists(atPath: downloadsDir.appendingPathComponent(record.relativePath).path)
+                }
+                pruned = loaded.count != decoded.count
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.didLoadRecords = true
+                if self.records.isEmpty {
+                    self.records = loaded
+                } else {
+                    let existingIDs = Set(self.records.map(\.id))
+                    self.records.append(contentsOf: loaded.filter { !existingIDs.contains($0.id) })
+                }
+                if pruned {
+                    self.saveRecords()
+                }
+                NotificationCenter.default.post(name: .gptDownloadsDidChange, object: self)
+            }
+        }
+    }
+
+    private func ensureDirectories() {
+        try? fileManager.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: manifestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     }
 
     func summary() -> GPTDownloadSummary {
+        if !didLoadRecords {
+            loadRecordsSyncIfNeeded()
+        }
         let activeItems = activeDownloads.values.map { download in
             GPTDownloadItem(
                 id: download.id,
@@ -197,6 +233,7 @@ final class GPTDownloadStore {
     @discardableResult
     func begin(_ response: ExternalResponseInfo) -> Bool {
         if activeDownloads[response.localFilePath] != nil { return true }
+        ensureDirectories()
         cancellations.clear(response.localFilePath)
 
         let fileName = uniqueFileName(
@@ -304,7 +341,10 @@ final class GPTDownloadStore {
         notifyChange()
     }
 
-    private func loadRecords() {
+    private func loadRecordsSyncIfNeeded() {
+        guard !didLoadRecords else { return }
+        didLoadRecords = true
+        ensureDirectories()
         guard let data = try? Data(contentsOf: manifestURL),
               let decoded = try? JSONDecoder().decode([Record].self, from: data) else {
             records = []
@@ -319,8 +359,16 @@ final class GPTDownloadStore {
     }
 
     private func saveRecords() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: manifestURL, options: .atomic)
+        let snapshot = records
+        let manifest = manifestURL
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(
+                at: manifest.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? data.write(to: manifest, options: .atomic)
+        }
     }
 
     private func importFile(from sourceURL: URL, to destinationURL: URL) -> Bool {

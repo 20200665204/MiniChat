@@ -16,7 +16,15 @@ func chatButton(_ symbol: String, _ label: String, _ handler: @escaping () -> Vo
 }
 
 @MainActor
-final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
+private final class HistoryDiffableDataSource: UITableViewDiffableDataSource<String, ChatLink> {
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let sections = snapshot().sectionIdentifiers
+        return sections.indices.contains(section) ? sections[section] : nil
+    }
+}
+
+@MainActor
+final class HistorySidebar: UIView, UITableViewDelegate, UISearchBarDelegate {
     var toggle: (() -> Void)?
     var newChat: (() -> Void)?
     var settings: (() -> Void)?
@@ -25,11 +33,11 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
     var refresh: (() -> Void)?
     let search = UISearchBar()
     private let table = UITableView(frame: .zero, style: .plain)
+    private lazy var dataSource: HistoryDiffableDataSource = makeDataSource()
     private let empty = UILabel()
     private var status = "正在同步网站历史…"
     private var items: [ChatLink] = []
     private var current: URL?
-    private var groups: [(name: String, rows: [ChatLink])] = []
     private let platform: ChatPlatform
     private let account = UIButton(type: .system)
 
@@ -52,13 +60,15 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
         search.delegate = self
         search.autocapitalizationType = .none
         search.autocorrectionType = .no
-        table.dataSource = self
         table.delegate = self
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.sectionHeaderTopPadding = 4
         table.keyboardDismissMode = .onDrag
+        table.scrollsToTop = false
         table.rowHeight = 46
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "chat")
+        _ = dataSource
         table.refreshControl = UIRefreshControl()
         table.refreshControl?.addAction(UIAction { [weak self] _ in
             self?.refresh?()
@@ -113,10 +123,24 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
 
     func update(_ links: [ChatLink], current: URL?) {
         endRefreshing()
-        guard items != links || self.current != current else { return }
+        let linksChanged = items != links
+        let currentChanged = self.current != current
+        guard linksChanged || currentChanged else { return }
+        let previousCurrent = self.current
         items = links
         self.current = current
-        filter()
+        if linksChanged {
+            filter()
+        } else {
+            refreshSelectionHighlight(previous: previousCurrent, current: current)
+        }
+    }
+
+    func updateCurrentOnly(_ current: URL?) {
+        guard self.current != current else { return }
+        let previous = self.current
+        self.current = current
+        refreshSelectionHighlight(previous: previous, current: current)
     }
 
     func showStatus(_ message: String) {
@@ -145,37 +169,17 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
         filter()
     }
 
-    private func filter() {
-        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        groups = []
-        for link in items where query.isEmpty || link.title.localizedStandardContains(query) {
-            if let i = groups.firstIndex(where: { $0.name == link.section }) {
-                groups[i].rows.append(link)
-            } else {
-                groups.append((link.section, [link]))
-            }
+    private func makeDataSource() -> HistoryDiffableDataSource {
+        let ds = HistoryDiffableDataSource(tableView: table) { [weak self] tableView, indexPath, item in
+            let cell = tableView.dequeueReusableCell(withIdentifier: "chat", for: indexPath)
+            self?.configureCell(cell, with: item)
+            return cell
         }
-        empty.text = query.isEmpty ? status : "没有匹配的对话"
-        table.backgroundView = groups.isEmpty ? empty : nil
-        table.reloadData()
+        ds.defaultRowAnimation = .fade
+        return ds
     }
 
-    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { filter() }
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
-    func numberOfSections(in tableView: UITableView) -> Int { groups.count }
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { groups[section].rows.count }
-    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { groups[section].name }
-    func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
-        guard let header = view as? UITableViewHeaderFooterView else { return }
-        header.textLabel?.textColor = .secondaryLabel
-        header.textLabel?.font = .preferredFont(forTextStyle: .footnote)
-        header.contentView.backgroundColor = backgroundColor
-    }
-
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "chat") ??
-            UITableViewCell(style: .default, reuseIdentifier: "chat")
-        let item = groups[indexPath.section].rows[indexPath.row]
+    private func configureCell(_ cell: UITableViewCell, with item: ChatLink) {
         let selected = item.url == current
         var content = cell.defaultContentConfiguration()
         content.text = item.title
@@ -186,15 +190,59 @@ final class HistorySidebar: UIView, UITableViewDataSource, UITableViewDelegate, 
         var bg = UIBackgroundConfiguration.clear()
         bg.cornerRadius = 12
         bg.backgroundInsets = .init(top: 1, leading: 3, bottom: 1, trailing: 3)
-        if selected { bg.backgroundColor = platform == .gemini ? UIColor.systemBlue.withAlphaComponent(0.14) : .quaternaryLabel }
+        if selected {
+            bg.backgroundColor = platform == .gemini ? UIColor.systemBlue.withAlphaComponent(0.14) : .quaternaryLabel
+        }
         cell.backgroundConfiguration = bg
         cell.accessibilityTraits = selected ? [.button, .selected] : [.button]
-        return cell
+    }
+
+    private func refreshSelectionHighlight(previous: URL?, current: URL?) {
+        var snapshot = dataSource.snapshot()
+        let affected = snapshot.itemIdentifiers.filter { $0.url == previous || $0.url == current }
+        guard !affected.isEmpty else { return }
+        snapshot.reconfigureItems(affected)
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    private func filter() {
+        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var sectionOrder: [String] = []
+        var grouped: [String: [ChatLink]] = [:]
+        for link in items where query.isEmpty || link.title.localizedStandardContains(query) {
+            if grouped[link.section] == nil {
+                sectionOrder.append(link.section)
+                grouped[link.section] = []
+            }
+            grouped[link.section]?.append(link)
+        }
+        empty.text = query.isEmpty ? status : "没有匹配的对话"
+        table.backgroundView = sectionOrder.isEmpty ? empty : nil
+
+        var snapshot = NSDiffableDataSourceSnapshot<String, ChatLink>()
+        snapshot.appendSections(sectionOrder)
+        for sec in sectionOrder {
+            if let rows = grouped[sec] {
+                snapshot.appendItems(rows, toSection: sec)
+            }
+        }
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { filter() }
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
+
+    func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        guard let header = view as? UITableViewHeaderFooterView else { return }
+        header.textLabel?.textColor = .secondaryLabel
+        header.textLabel?.font = .preferredFont(forTextStyle: .footnote)
+        header.contentView.backgroundColor = backgroundColor
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         endEditing(true)
-        select?(groups[indexPath.section].rows[indexPath.row].url)
+        guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
+        select?(item.url)
     }
 }

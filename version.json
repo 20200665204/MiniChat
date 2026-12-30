@@ -1,5 +1,5 @@
 {
-  "shell": "2.1.1",
-  "buildRevision": 10,
-  "localizedDescription": "移动端视觉融合与交互体验专项优化：Google 云端硬盘/相册/Antigravity 切回正宗 Firefox Gecko 响应式 UA 并净化云端硬盘移动版灰色顶栏与菜单裁切；新增网页顶部首栏真实底色采样实现原生顶栏零色差融合；默认开启全页面（含 SPA 内部滚动容器）上滑自动折叠顶栏；修复 Google 相册未登录落地页拦截、历史侧栏搜索与悬浮胶囊软键盘遮挡、聊天登录页左边缘右滑返回及下载列表排版。"
+  "shell": "2.2.0",
+  "buildRevision": 11,
+  "localizedDescription": "极速引擎与 120Hz 丝滑体验全面升级：启用 Gecko 引擎减负调优与冷启动/切应用 Necko 预连接抢跑；主线程清理、下载索引与拍照压缩全异步化；内容进程早期零 FOUC 注入与历史列表 Hash Diff 降噪并升级 DiffableDataSource；接入 GeckoView 原生 120Hz 动态顶栏实现零重排跟手收起、原生弹性下拉刷新与点状态栏回顶；升级 2/3 槽可调三级会话池（温态快照零白屏恢复 + 草稿保活）及悬浮胶囊反向快拂秒切上一个热驻留应用。"
 }

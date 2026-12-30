@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0
 import UIKit
 
-// 统一渲染 5 个内置应用图标，供顶栏菜单、悬浮胶囊、iPad App Rail 与设置页共用
+// 统一渲染并缓存 5 个内置应用图标，供顶栏菜单、悬浮胶囊、iPad App Rail 与设置页共用
 @MainActor
 enum ChatPlatformIcon {
+    private static var cache: [String: UIImage] = [:]
+
     static func image(for option: ChatPlatform, size: CGFloat = 24) -> UIImage {
+        let key = "\(option.rawValue)@\(Int((size * 10).rounded()))"
+        if let cached = cache[key] {
+            return cached
+        }
+        let rendered: UIImage
         switch option {
         case .chatGPT:
             let scale = size / 26
@@ -27,7 +34,7 @@ enum ChatPlatformIcon {
                     c.rotate(by: .pi / 3)
                 }
             }
-            return image.withRenderingMode(.alwaysTemplate)
+            rendered = image.withRenderingMode(.alwaysTemplate)
         case .gemini:
             let scale = size / 26
             let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
@@ -54,23 +61,49 @@ enum ChatPlatformIcon {
                     )
                 }
             }
-            return image.withRenderingMode(.alwaysOriginal)
+            rendered = image.withRenderingMode(.alwaysOriginal)
         case .antigravity:
             let cfg = UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium)
-            return UIImage(systemName: "sparkles.rectangle.stack", withConfiguration: cfg)
+            rendered = UIImage(systemName: "sparkles.rectangle.stack", withConfiguration: cfg)
                 ?? UIImage(systemName: "terminal", withConfiguration: cfg)
                 ?? UIImage()
         case .googleDrive:
             let cfg = UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium)
-            return UIImage(systemName: "externaldrive.badge.icloud", withConfiguration: cfg)
+            rendered = UIImage(systemName: "externaldrive.badge.icloud", withConfiguration: cfg)
                 ?? UIImage(systemName: "folder", withConfiguration: cfg)
                 ?? UIImage()
         case .googlePhotos:
             let cfg = UIImage.SymbolConfiguration(pointSize: size * 0.72, weight: .medium)
-            return UIImage(systemName: "photo.on.rectangle.angled", withConfiguration: cfg)
+            rendered = UIImage(systemName: "photo.on.rectangle.angled", withConfiguration: cfg)
                 ?? UIImage(systemName: "photo", withConfiguration: cfg)
                 ?? UIImage()
         }
+        cache[key] = rendered
+        return rendered
+    }
+}
+
+// 顶栏裁切容器：将上滑隐藏的顶栏裁在状态栏安全区下方，且隐藏区域透明穿透触摸给网页
+@MainActor
+private final class PassthroughClipView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.02, self.point(inside: point, with: event) else { return nil }
+        for subview in subviews.reversed() {
+            guard !subview.isHidden, subview.isUserInteractionEnabled, subview.alpha > 0.05 else { continue }
+            let converted = convert(point, to: subview)
+            if let hit = subview.hitTest(converted, with: event) {
+                return hit
+            }
+        }
+        return nil
+    }
+}
+
+@MainActor
+private final class ShellDisplayLinkProxy: NSObject {
+    var onTick: ((CADisplayLink) -> Void)?
+    @objc func tick(_ link: CADisplayLink) {
+        onTick?(link)
     }
 }
 
@@ -96,6 +129,10 @@ private final class FloatingCapsuleView: UIView, UIContextMenuInteractionDelegat
         layer.shadowOpacity = 0.16
         layer.shadowRadius = 8
         layer.shadowOffset = CGSize(width: 0, height: 2)
+        layer.shadowPath = UIBezierPath(
+            roundedRect: CGRect(origin: .zero, size: Self.capsuleSize),
+            cornerRadius: Self.capsuleSize.height / 2
+        ).cgPath
 
         blurView.translatesAutoresizingMaskIntoConstraints = false
         blurView.layer.cornerRadius = Self.capsuleSize.height / 2
@@ -156,7 +193,7 @@ private final class FloatingCapsuleView: UIView, UIContextMenuInteractionDelegat
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityLabel = "\(platform.title) 悬浮控制胶囊"
-        accessibilityHint = "轻点展开顶栏，长按切换应用，拖动贴边吸附"
+        accessibilityHint = "轻点展开顶栏，长按切换应用，拖动贴边吸附，快速向内轻拂秒切上一个热驻留应用"
         alpha = 0.86
     }
 
@@ -179,7 +216,7 @@ private final class FloatingCapsuleView: UIView, UIContextMenuInteractionDelegat
     }
 
     @objc private func handleTap() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        MiniHaptics.light()
         onTapExpand?()
     }
 
@@ -218,6 +255,7 @@ final class ChatShell: NSObject {
     private let platform: ChatPlatform
     private let column = UILayoutGuide()
     private let topBackdrop = UIView()
+    private let headerClipView = PassthroughClipView()
     private let header = UIView()
     private let headerDivider = UIView()
     private let shade = UIControl()
@@ -255,8 +293,21 @@ final class ChatShell: NSObject {
     private var sampledHeaderColor: UIColor?
     private var activeTone: MiniHeaderTone?
 
+    // 120Hz 动态顶栏连续偏移与弹簧动画状态
+    private var toolbarHiddenOffset: CGFloat = 0
+    private var toolbarAnimLink: CADisplayLink?
+    private let toolbarAnimProxy = ShellDisplayLinkProxy()
+    private var toolbarAnimStartOffset: CGFloat = 0
+    private var toolbarAnimTargetOffset: CGFloat = 0
+    private var toolbarAnimStartTime: CFTimeInterval = 0
+    private var toolbarAnimDuration: CFTimeInterval = 0.22
+
     var onSwitch: ((ChatPlatform) -> Void)?
     var onSwipeSwitchHot: ((Int) -> Bool)?
+    var onQuickSwitchPreviousHot: (() -> Bool)?
+    var onWillPresentSwitcher: (() -> Void)?
+    var onDynamicToolbarMetricsChanged: ((_ maxHeight: CGFloat, _ hiddenOffset: CGFloat, _ isAnimating: Bool) -> Void)?
+    var onToneChanged: ((MiniHeaderTone?) -> Void)?
     var onBack: (() -> Void)?
     var onForward: (() -> Void)?
     var onHome: (() -> Void)?
@@ -289,6 +340,14 @@ final class ChatShell: NSObject {
     var showsHistory: Bool { platform.usesEnhancedChatSurface && (pinned || drawerOpen) }
     var isInChatSurface: Bool { inChat }
     var isCollapsed: Bool { isHeaderCollapsed }
+    var currentExpandedHeaderHeight: CGFloat {
+        if isRailOccupyingChrome { return 0 }
+        return (availableHeight > 0 && availableHeight < 430)
+            ? ChatDevice.compactHeaderHeight
+            : ChatDevice.standardHeaderHeight
+    }
+    var currentHiddenOffset: CGFloat { toolbarHiddenOffset }
+    var visibleHeaderHeight: CGFloat { max(0, currentExpandedHeaderHeight - toolbarHiddenOffset) }
     var isHeaderVisuallyHidden: Bool { isRailOccupyingChrome || isHeaderCollapsed }
     var settingsAnchorView: UIView { isHeaderVisuallyHidden ? capsule : trailing }
     var preferredStatusBarStyle: UIStatusBarStyle {
@@ -305,8 +364,12 @@ final class ChatShell: NSObject {
         self.history = HistorySidebar(platform: platform)
         self.capsule = FloatingCapsuleView(platform: platform)
         self.isHeaderCollapsed = MiniChromePreferences.defaultCollapsed(for: platform)
+        self.toolbarHiddenOffset = self.isHeaderCollapsed ? ChatDevice.standardHeaderHeight : 0
         self.capsuleAnchor = MiniChromePreferences.capsuleAnchor()
         super.init()
+        toolbarAnimProxy.onTick = { [weak self] link in
+            self?.stepToolbarAnimation(link)
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleKeyboardFrameChange),
@@ -316,6 +379,7 @@ final class ChatShell: NSObject {
     }
 
     deinit {
+        toolbarAnimLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -327,15 +391,21 @@ final class ChatShell: NSObject {
         topBackdrop.translatesAutoresizingMaskIntoConstraints = false
         topBackdrop.isUserInteractionEnabled = false
         topBackdrop.backgroundColor = .systemBackground
-        view.insertSubview(topBackdrop, belowSubview: page)
+        view.addSubview(topBackdrop)
 
-        for child in [header, capsule, shade, history] {
+        headerClipView.translatesAutoresizingMaskIntoConstraints = false
+        headerClipView.clipsToBounds = true
+        headerClipView.backgroundColor = .clear
+
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.clipsToBounds = true
+        header.backgroundColor = .systemBackground
+        headerClipView.addSubview(header)
+
+        for child in [headerClipView, capsule, shade, history] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
-
-        header.clipsToBounds = true
-        header.backgroundColor = .systemBackground
 
         headerDivider.translatesAutoresizingMaskIntoConstraints = false
         headerDivider.backgroundColor = .separator
@@ -468,7 +538,7 @@ final class ChatShell: NSObject {
         inset = column.leadingAnchor.constraint(equalTo: safe.leadingAnchor)
         drawerLeft = history.leadingAnchor.constraint(equalTo: safe.leadingAnchor)
         drawerWidth = history.widthAnchor.constraint(equalToConstant: 288)
-        headerHeight = header.heightAnchor.constraint(equalToConstant: resolvedHeaderHeight())
+        headerHeight = headerClipView.heightAnchor.constraint(equalToConstant: currentExpandedHeaderHeight)
         capsuleCenterX = capsule.centerXAnchor.constraint(equalTo: view.leadingAnchor, constant: 60)
         capsuleCenterY = capsule.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 60)
 
@@ -487,7 +557,12 @@ final class ChatShell: NSObject {
             topBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
             topBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topBackdrop.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            topBackdrop.bottomAnchor.constraint(equalTo: safe.topAnchor),
+
+            header.topAnchor.constraint(equalTo: headerClipView.topAnchor),
+            header.bottomAnchor.constraint(equalTo: headerClipView.bottomAnchor),
+            header.leadingAnchor.constraint(equalTo: headerClipView.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: headerClipView.trailingAnchor),
 
             history.topAnchor.constraint(equalTo: safe.topAnchor),
             history.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor),
@@ -518,13 +593,14 @@ final class ChatShell: NSObject {
         device.constrain(
             page,
             inside: column,
-            header: header,
+            header: headerClipView,
             keyboard: view.keyboardLayoutGuide,
-            constrainPhoneWidth: platform.constrainsPhoneWidth
+            constrainPhoneWidth: platform.constrainsPhoneWidth,
+            overlayHeader: true
         )
         history.isHidden = true
         shade.isHidden = true
-        applyHeaderVisibility(animated: false)
+        applyToolbarOffset(toolbarHiddenOffset, isAnimating: false, notifyDelegate: true)
         updateCapsuleIndicators()
         updateButtons()
     }
@@ -532,7 +608,8 @@ final class ChatShell: NSObject {
     // MARK: - 菜单构建（顶栏切换器、胶囊长按、高频 UIMenu 与 iPad App Rail 共用）
 
     private func buildSwitcherSections() -> [UIMenuElement] {
-        MiniAppGroup.allCases.map { group in
+        onWillPresentSwitcher?()
+        return MiniAppGroup.allCases.map { group in
             let actions = ChatPlatform.allCases
                 .filter { $0.group == group }
                 .map { option -> UIAction in
@@ -553,7 +630,7 @@ final class ChatShell: NSObject {
                         state: isCurrent ? .on : .off
                     ) { [weak self] _ in
                         guard let self, option != self.platform else { return }
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        MiniHaptics.selection()
                         self.onSwitch?(option)
                     }
                 }
@@ -562,7 +639,20 @@ final class ChatShell: NSObject {
     }
 
     private func buildCapsuleContextMenu() -> UIMenu {
-        var children = buildSwitcherSections()
+        var children: [UIMenuElement] = []
+        if let previous = hotPlatforms.first(where: { $0 != platform }) {
+            children.append(UIMenu(options: .displayInline, children: [
+                UIAction(
+                    title: "瞬切回 \(previous.shortTitle)",
+                    subtitle: "后台热驻留 · 零重载",
+                    image: UIImage(systemName: "arrow.uturn.backward.circle.fill")
+                ) { [weak self] _ in
+                    MiniHaptics.light()
+                    self?.onSwitch?(previous)
+                }
+            ]))
+        }
+        children.append(contentsOf: buildSwitcherSections())
         let chromeActions: [UIMenuElement] = [
             UIAction(
                 title: "展开顶栏",
@@ -716,16 +806,53 @@ final class ChatShell: NSObject {
         )
     }
 
-    // MARK: - 顶栏折叠、悬浮胶囊与 App Rail 协同
+    // MARK: - 120Hz 动态顶栏、悬浮胶囊与 App Rail 协同
 
     func setHeaderCollapsed(_ collapsed: Bool, animated: Bool, persist: Bool) {
         if persist {
             MiniChromePreferences.setDefaultCollapsed(collapsed, for: platform)
         }
-        guard isHeaderCollapsed != collapsed else { return }
+        let maxHeight = currentExpandedHeaderHeight
+        let targetOffset: CGFloat = (collapsed && !isRailOccupyingChrome) ? maxHeight : 0
+        let stateChanged = isHeaderCollapsed != collapsed
         isHeaderCollapsed = collapsed
-        applyHeaderVisibility(animated: animated)
-        onHeaderCollapsedChanged?(collapsed)
+        if abs(targetOffset - toolbarHiddenOffset) > 0.25 {
+            if animated && !UIAccessibility.isReduceMotionEnabled {
+                startToolbarAnimation(to: targetOffset)
+            } else {
+                stopToolbarAnimation()
+                applyToolbarOffset(targetOffset, isAnimating: false, notifyDelegate: true)
+            }
+        } else {
+            stopToolbarAnimation()
+            applyToolbarOffset(targetOffset, isAnimating: false, notifyDelegate: true)
+        }
+        if stateChanged {
+            onHeaderCollapsedChanged?(collapsed)
+        }
+    }
+
+    // 120Hz 滚动/跟手交互直接设置顶栏隐藏偏移（零 AutoLayout 重排）
+    func applyInteractiveToolbarOffset(_ rawOffset: CGFloat) {
+        guard !isRailOccupyingChrome else { return }
+        stopToolbarAnimation()
+        let maxHeight = currentExpandedHeaderHeight
+        let clamped = min(max(rawOffset, 0), maxHeight)
+        let nextCollapsed = maxHeight > 0 && clamped >= maxHeight - 0.5
+        let changed = isHeaderCollapsed != nextCollapsed
+        isHeaderCollapsed = nextCollapsed
+        applyToolbarOffset(clamped, isAnimating: true, notifyDelegate: true)
+        if changed {
+            onHeaderCollapsedChanged?(nextCollapsed)
+        }
+    }
+
+    func snapToolbar(collapsed: Bool, animated: Bool = true) {
+        setHeaderCollapsed(collapsed, animated: animated, persist: false)
+    }
+
+    func resyncDynamicToolbarMetrics() {
+        applyToolbarOffset(toolbarHiddenOffset, isAnimating: false, notifyDelegate: true)
     }
 
     func setAppRailState(occupyingChrome: Bool, canShowRail: Bool) {
@@ -733,56 +860,84 @@ final class ChatShell: NSObject {
         isRailOccupyingChrome = occupyingChrome
         canShowTabletAppRail = canShowRail
         guard changed else { return }
-        applyHeaderVisibility(animated: false)
+        stopToolbarAnimation()
+        let maxHeight = currentExpandedHeaderHeight
+        headerHeight.constant = maxHeight
+        toolbarHiddenOffset = (isHeaderCollapsed && !occupyingChrome) ? maxHeight : 0
+        applyToolbarOffset(toolbarHiddenOffset, isAnimating: false, notifyDelegate: true)
     }
 
-    private func resolvedHeaderHeight() -> CGFloat {
-        if isHeaderVisuallyHidden { return 0 }
-        return (availableHeight > 0 && availableHeight < 430)
-            ? ChatDevice.compactHeaderHeight
-            : ChatDevice.standardHeaderHeight
+    private func startToolbarAnimation(to target: CGFloat) {
+        stopToolbarAnimation()
+        toolbarAnimStartOffset = toolbarHiddenOffset
+        toolbarAnimTargetOffset = target
+        toolbarAnimStartTime = CACurrentMediaTime()
+        let distance = abs(target - toolbarHiddenOffset)
+        toolbarAnimDuration = max(0.14, min(0.24, Double(distance / 220) + 0.12))
+
+        let link = CADisplayLink(target: toolbarAnimProxy, selector: #selector(ShellDisplayLinkProxy.tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        toolbarAnimLink = link
     }
 
-    private func applyHeaderVisibility(animated: Bool) {
-        let targetHeight = resolvedHeaderHeight()
-        let showCapsule = isHeaderCollapsed && !isRailOccupyingChrome
-        let hideHeader = isHeaderVisuallyHidden
+    private func stopToolbarAnimation() {
+        toolbarAnimLink?.invalidate()
+        toolbarAnimLink = nil
+    }
 
+    private func stepToolbarAnimation(_ link: CADisplayLink) {
+        let elapsed = link.timestamp - toolbarAnimStartTime
+        let t = min(max(elapsed / toolbarAnimDuration, 0), 1)
+        // Smooth cubic ease-out 120Hz interpolation
+        let eased = 1 - pow(1 - t, 3)
+        let current = toolbarAnimStartOffset + (toolbarAnimTargetOffset - toolbarAnimStartOffset) * CGFloat(eased)
+        let finished = t >= 1
+        applyToolbarOffset(finished ? toolbarAnimTargetOffset : current, isAnimating: !finished, notifyDelegate: true)
+        if finished {
+            stopToolbarAnimation()
+        }
+    }
+
+    private func applyToolbarOffset(_ rawOffset: CGFloat, isAnimating: Bool, notifyDelegate: Bool) {
+        let maxHeight = currentExpandedHeaderHeight
+        if headerHeight.constant != maxHeight {
+            headerHeight.constant = maxHeight
+        }
+        let clamped = isRailOccupyingChrome ? 0 : min(max(rawOffset, 0), maxHeight)
+        toolbarHiddenOffset = clamped
+
+        let progress = maxHeight > 0 ? clamped / maxHeight : 0
+        let hideHeaderCompletely = isRailOccupyingChrome || progress >= 0.99
+        headerClipView.isHidden = isRailOccupyingChrome
+        header.transform = CGAffineTransform(translationX: 0, y: -clamped)
+        header.alpha = isRailOccupyingChrome ? 0 : max(0, 1 - progress * 1.15)
+        header.isUserInteractionEnabled = !isRailOccupyingChrome && progress < 0.82
+        header.accessibilityElementsHidden = hideHeaderCompletely
+
+        let showCapsule = !isRailOccupyingChrome && progress > 0.68
         if showCapsule {
-            capsuleAnchor = MiniChromePreferences.capsuleAnchor()
-            updateCapsulePosition(animated: false)
-        }
-
-        let updates = {
-            self.headerHeight.constant = targetHeight
-            self.header.alpha = hideHeader ? 0 : 1
-            self.header.isUserInteractionEnabled = !hideHeader
-            self.header.accessibilityElementsHidden = hideHeader
-            self.capsule.isHidden = !showCapsule
-            self.capsule.alpha = showCapsule ? 0.86 : 0
-        }
-
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            if showCapsule {
+            if capsule.isHidden {
+                capsuleAnchor = MiniChromePreferences.capsuleAnchor()
+                updateCapsulePosition(animated: false)
                 capsule.isHidden = false
-                capsule.alpha = 0
-                capsule.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
             }
-            UIView.animate(
-                withDuration: 0.24,
-                delay: 0,
-                usingSpringWithDamping: 0.88,
-                initialSpringVelocity: 0.2,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                updates()
-                self.capsule.transform = .identity
-                self.hostView?.layoutIfNeeded()
+            let capsuleProgress = min(max((progress - 0.68) / 0.32, 0), 1)
+            capsule.alpha = 0.86 * capsuleProgress
+            if !isDraggingCapsule {
+                let scale = 0.90 + 0.10 * capsuleProgress
+                capsule.transform = CGAffineTransform(scaleX: scale, y: scale)
             }
         } else {
-            updates()
-            capsule.transform = .identity
-            hostView?.setNeedsLayout()
+            capsule.alpha = 0
+            capsule.isHidden = true
+            if !isDraggingCapsule {
+                capsule.transform = .identity
+            }
+        }
+
+        if notifyDelegate {
+            onDynamicToolbarMetricsChanged?(maxHeight, clamped, isAnimating)
         }
     }
 
@@ -847,6 +1002,29 @@ final class ChatShell: NSObject {
             capsuleCenterY.constant = min(max(capsuleDragStartCenter.y + translation.y, minY), maxY)
         case .ended, .cancelled, .failed:
             isDraggingCapsule = false
+            let translation = recognizer.translation(in: hostView)
+            let velocity = recognizer.velocity(in: hostView)
+            let isHorizontalFlick = abs(translation.x) >= 28 && abs(translation.x) <= 130
+                && abs(translation.x) > abs(translation.y) * 1.4
+                && abs(velocity.x) >= 520
+            let flickedInward: Bool
+            switch capsuleAnchor.edge {
+            case .trailing: flickedInward = translation.x < 0 && velocity.x < 0
+            case .leading: flickedInward = translation.x > 0 && velocity.x > 0
+            case .top: flickedInward = true
+            }
+
+            if isHorizontalFlick && flickedInward {
+                // 反向快速轻拂胶囊：不改停靠位置，直接秒切回上一个热驻留应用
+                updateCapsulePosition(animated: true)
+                if onQuickSwitchPreviousHot?() == true {
+                    MiniHaptics.light()
+                } else {
+                    MiniHaptics.rigid()
+                }
+                return
+            }
+
             let currentCenter = CGPoint(x: capsuleCenterX.constant, y: capsuleCenterY.constant)
             let snapped = MiniCapsuleSnapper.snap(
                 center: currentCenter,
@@ -856,7 +1034,7 @@ final class ChatShell: NSObject {
             capsuleAnchor = snapped.anchor
             MiniChromePreferences.setCapsuleAnchor(snapped.anchor)
             updateCapsulePosition(animated: true)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            MiniHaptics.light()
         default:
             break
         }
@@ -958,6 +1136,7 @@ final class ChatShell: NSObject {
 
         if toneChanged {
             onStatusBarStyleChanged?()
+            onToneChanged?(nextTone)
         }
     }
 
@@ -968,14 +1147,14 @@ final class ChatShell: NSObject {
         let direction = recognizer.direction == .left ? 1 : -1
         let switched = onSwipeSwitchHot?(direction) ?? false
         if switched {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            MiniHaptics.light()
         } else {
             showSingleHotBounce(direction: direction)
         }
     }
 
     private func showSingleHotBounce(direction: Int) {
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        MiniHaptics.rigid()
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         let offset: CGFloat = direction > 0 ? -12 : 12
         UIView.animate(withDuration: 0.1, animations: {
@@ -996,9 +1175,18 @@ final class ChatShell: NSObject {
 
     func layout(width: CGFloat, height: CGFloat) {
         guard width > 0 else { return }
+        let previousExpandedHeight = currentExpandedHeaderHeight
         availableHeight = height
-        let target = resolvedHeaderHeight()
-        if headerHeight.constant != target { headerHeight.constant = target }
+        let nextExpandedHeight = currentExpandedHeaderHeight
+        if headerHeight.constant != nextExpandedHeight || previousExpandedHeight != nextExpandedHeight {
+            headerHeight.constant = nextExpandedHeight
+            if isHeaderCollapsed && !isRailOccupyingChrome {
+                toolbarHiddenOffset = nextExpandedHeight
+            } else {
+                toolbarHiddenOffset = min(toolbarHiddenOffset, nextExpandedHeight)
+            }
+            applyToolbarOffset(toolbarHiddenOffset, isAnimating: false, notifyDelegate: true)
+        }
         if !capsule.isHidden {
             updateCapsulePosition(animated: false)
         }

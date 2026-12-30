@@ -1,10 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0
 import Foundation
 
-struct ChatLink: Equatable {
+struct ChatLink: Equatable, Hashable {
     let url: URL
     let title: String
     let section: String
+}
+
+private enum ChatRouteRegex {
+    static let chatGPTPath = try! NSRegularExpression(
+        pattern: #"^/(?:c/[A-Za-z0-9_-]+|g/[A-Za-z0-9_-]+(?:/(?:c/[A-Za-z0-9_-]+|project))?)?/?$"#
+    )
+    static let geminiPath = try! NSRegularExpression(
+        pattern: #"^/(?:u/[0-9]+/)?app(?:/[A-Za-z0-9_-]+)?/?$"#
+    )
+    static let monthSection = try! NSRegularExpression(
+        pattern: #"^(?:\d{4}\s*年\s*\d{1,2}\s*月|(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?)$"#
+    )
+    static let geminiProfileHome = try! NSRegularExpression(
+        pattern: #"^/u/[0-9]{1,5}/app$"#
+    )
+    static let urlExtract = try! NSRegularExpression(
+        pattern: #"https?://[^\s"'<>]+"#,
+        options: [.caseInsensitive]
+    )
+
+    static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
 }
 
 extension ChatPlatform {
@@ -16,10 +40,8 @@ extension ChatPlatform {
               url.user == nil, url.password == nil,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
         else { return nil }
-        let pattern = self == .chatGPT
-            ? #"^/(?:c/[A-Za-z0-9_-]+|g/[A-Za-z0-9_-]+(?:/(?:c/[A-Za-z0-9_-]+|project))?)?/?$"#
-            : #"^/(?:u/[0-9]+/)?app(?:/[A-Za-z0-9_-]+)?/?$"#
-        return path.range(of: pattern, options: .regularExpression) == nil ? nil : path
+        let regex = self == .chatGPT ? ChatRouteRegex.chatGPTPath : ChatRouteRegex.geminiPath
+        return ChatRouteRegex.matches(regex, in: path) ? path : nil
     }
 
     func startPage(from url: URL) -> URL {
@@ -59,9 +81,7 @@ extension ChatPlatform {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else { return "最近对话" }
         if fixedSections.contains(trimmed) { return trimmed }
-        if trimmed.count <= 24,
-           trimmed.range(of: #"^(?:\d{4}\s*年\s*\d{1,2}\s*月|(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?)$"#,
-                         options: .regularExpression) != nil {
+        if trimmed.count <= 24, ChatRouteRegex.matches(ChatRouteRegex.monthSection, in: trimmed) {
             return trimmed
         }
         return "最近对话"
@@ -148,7 +168,7 @@ extension ChatPlatform {
     private static let profileKey = "MiniChat.geminiProfileHome"
     func initialURL(in defaults: UserDefaults = .standard) -> URL {
         guard self == .gemini, let path = defaults.string(forKey: Self.profileKey),
-              path.range(of: #"^/u/[0-9]{1,5}/app$"#, options: .regularExpression) != nil,
+              ChatRouteRegex.matches(ChatRouteRegex.geminiProfileHome, in: path),
               let url = URL(string: path, relativeTo: homeURL)?.absoluteURL,
               chatPath(url) != nil else { return homeURL }
         return url
@@ -188,13 +208,12 @@ enum AntigravityPairingLink {
     // antigravity.google.com or antigravity.google remote-control link.
     static func extract(from raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let regex = try? NSRegularExpression(pattern: #"https?://[^\s"'<>]+"#, options: [.caseInsensitive]) else {
+        guard !trimmed.isEmpty else {
             return nil
         }
 
         let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        for match in regex.matches(in: trimmed, range: fullRange) {
+        for match in ChatRouteRegex.urlExtract.matches(in: trimmed, range: fullRange) {
             guard let range = Range(match.range, in: trimmed) else { continue }
             var candidate = String(trimmed[range])
             while let last = candidate.last, ".,;)]}".contains(last) {
@@ -275,11 +294,23 @@ struct MiniDeepLink: Equatable {
 }
 
 struct SessionPoolTracker: Equatable {
-    let capacity: Int
+    private(set) var capacity: Int
     private(set) var activeOrder: [ChatPlatform] = []
 
     init(capacity: Int = 2) {
         self.capacity = max(1, capacity)
+    }
+
+    mutating func setCapacity(_ newCapacity: Int, keeping current: ChatPlatform?) -> [ChatPlatform] {
+        capacity = max(1, newCapacity)
+        if let current, activeOrder.contains(current) {
+            activeOrder.removeAll { $0 == current }
+            activeOrder.insert(current, at: 0)
+        }
+        guard activeOrder.count > capacity else { return [] }
+        let evicted = Array(activeOrder[capacity...])
+        activeOrder.removeSubrange(capacity...)
+        return evicted
     }
 
     mutating func activate(_ platform: ChatPlatform) -> [ChatPlatform] {
@@ -301,6 +332,11 @@ struct SessionPoolTracker: Equatable {
         activeOrder.contains(platform)
     }
 
+    // 返回最近使用的上一个后台热驻留应用（供悬浮胶囊快拂 / 长按菜单 Alt-Tab 秒切）
+    func previousHot(from current: ChatPlatform) -> ChatPlatform? {
+        activeOrder.first(where: { $0 != current })
+    }
+
     // 在热驻留应用间左右轻扫秒切；仅 1 个热会话时返回 nil，避免意外触发冷启动。
     func hotNeighbor(from current: ChatPlatform, step: Int) -> ChatPlatform? {
         guard step != 0, activeOrder.count >= 2 else { return nil }
@@ -318,6 +354,8 @@ struct SurfaceReply: Decodable {
     let state: State
     let rows: [[String: String]]
     let bg: [Int]?
+    let hash: String?
+    let unchanged: Bool?
 }
 
 // One bounded sequence per page or explicit history request. Merely getting

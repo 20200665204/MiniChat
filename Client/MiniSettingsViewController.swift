@@ -10,11 +10,13 @@ struct MiniSettingsSnapshot {
     let prefersDesktopMode: Bool
     let defaultCollapsedHeader: Bool
     let autoCollapseOnScroll: Bool
+    let pullToRefreshEnabled: Bool
     let prefersAppRail: Bool
     let keepAwake: Bool
     let isInChat: Bool
     let isOriginalSite: Bool
     let hotPlatforms: [ChatPlatform]
+    let warmPlatforms: [ChatPlatform]
     let poolCapacity: Int
     let hasActiveOrUnreadDownloads: Bool
     let appVersion: String
@@ -34,8 +36,10 @@ struct MiniSettingsActions {
     let onToggleDefaultCollapsed: (Bool) -> Void
     let onToggleOriginalSite: (Bool) -> Void
     let onToggleAutoCollapseOnScroll: (Bool) -> Void
+    let onTogglePullToRefresh: (Bool) -> Void
     let onToggleAppRail: (Bool) -> Void
     let onToggleKeepAwake: (Bool) -> Void
+    let onChangePoolCapacity: (Int) -> Void
     let onReleaseBackgroundSessions: () -> Void
     let onLogin: () -> Void
     let onOpenDownloads: () -> Void
@@ -64,8 +68,24 @@ final class MiniSettingsViewController: UITableViewController {
 
     private enum InterfaceRow {
         case autoCollapseOnScroll
+        case pullToRefresh
         case tabletAppRail
         case keepAwake
+    }
+
+    private enum MemoryRow {
+        case capacitySelector
+        case hotApp(ChatPlatform)
+        case warmApp(ChatPlatform)
+        case releaseBackground
+    }
+
+    private enum CellID {
+        static let standard = "mini.settings.standard"
+        static let toggle = "mini.settings.toggle"
+        static let zoom = "mini.settings.zoom"
+        static let capacity = "mini.settings.capacity"
+        static let shortcut = "mini.settings.shortcut"
     }
 
     private enum MaintenanceRow: CaseIterable {
@@ -115,9 +135,13 @@ final class MiniSettingsViewController: UITableViewController {
         dismiss(animated: true)
     }
 
-    private func reloadSnapshot() {
+    private func reloadSnapshot(section: Section? = nil) {
         snapshot = actions.fetchSnapshot()
-        tableView.reloadData()
+        if let section {
+            tableView.reloadSections(IndexSet(integer: section.rawValue), with: .none)
+        } else {
+            tableView.reloadData()
+        }
     }
 
     private func currentAppRows() -> [CurrentAppRow] {
@@ -133,11 +157,20 @@ final class MiniSettingsViewController: UITableViewController {
     }
 
     private func interfaceRows() -> [InterfaceRow] {
-        var rows: [InterfaceRow] = [.autoCollapseOnScroll]
+        var rows: [InterfaceRow] = [.autoCollapseOnScroll, .pullToRefresh]
         if snapshot.device == .tablet {
             rows.append(.tabletAppRail)
         }
         rows.append(.keepAwake)
+        return rows
+    }
+
+    private func memoryRows() -> [MemoryRow] {
+        var rows: [MemoryRow] = [.capacitySelector]
+        rows.append(contentsOf: snapshot.hotPlatforms.map { .hotApp($0) })
+        let warmOnly = snapshot.warmPlatforms.filter { !snapshot.hotPlatforms.contains($0) }
+        rows.append(contentsOf: warmOnly.map { .warmApp($0) })
+        rows.append(.releaseBackground)
         return rows
     }
 
@@ -155,7 +188,7 @@ final class MiniSettingsViewController: UITableViewController {
         case .interfaceAndGestures:
             return interfaceRows().count
         case .memoryPool:
-            return snapshot.hotPlatforms.count + 1
+            return memoryRows().count
         case .shortcuts:
             return ChatPlatform.allCases.count
         case .siteMaintenance:
@@ -186,11 +219,11 @@ final class MiniSettingsViewController: UITableViewController {
             return "网页缩放与默认折叠状态按应用独立记忆，修改缩放会立即生效无需刷新。"
         case .interfaceAndGestures:
             if snapshot.device == .tablet {
-                return "滚动自动折叠适用于主文档滚动；iPad 横屏宽屏下开启 54pt 左侧应用栏可释放顶部横栏高度，窄屏自动回落。"
+                return "120Hz 原生动态顶栏零重排跟手收起，轻点状态栏平滑回顶；iPad 横屏宽屏开启 54pt 左侧应用栏可释放顶栏高度。"
             }
-            return "开启后下滑自动收起顶栏并显示贴边悬浮胶囊，上滑恢复；内滚页面可通过菜单或胶囊切换。顶栏左右轻扫可在热驻留应用间秒切。"
+            return "120Hz 原生动态顶栏随滚动无重排收起，轻点状态栏平滑回顶；悬浮胶囊轻点展开、反向快拂秒切上一个热驻留应用。"
         case .memoryPool:
-            return "最多同时保持 \(snapshot.poolCapacity) 个热驻留会话，切换应用零重载；可随时手动释放后台热会话以节省内存。"
+            return "热驻留会话切回零重载；被淘汰会话自动保存低分快照与路由温态，切回无白屏闪现。可按设备内存选择 2 或 3 槽上限。"
         case .shortcuts:
             return "在系统「快捷指令」中使用「打开 URL」并添加到主屏幕，即可为每个应用创建独立桌面图标。"
         case .siteMaintenance:
@@ -214,18 +247,19 @@ final class MiniSettingsViewController: UITableViewController {
         case .interfaceAndGestures:
             return cellForInterface(row: interfaceRows()[indexPath.row])
         case .memoryPool:
-            return cellForMemoryPool(rowIndex: indexPath.row)
+            return cellForMemoryPool(row: memoryRows()[indexPath.row], tableView: tableView)
         case .shortcuts:
-            return cellForShortcut(platform: ChatPlatform.allCases[indexPath.row])
+            return cellForShortcut(platform: ChatPlatform.allCases[indexPath.row], tableView: tableView)
         case .siteMaintenance:
-            return cellForMaintenance(row: MaintenanceRow.allCases[indexPath.row])
+            return cellForMaintenance(row: MaintenanceRow.allCases[indexPath.row], tableView: tableView)
         }
     }
 
     private func cellForCurrentApp(row: CurrentAppRow) -> UITableViewCell {
         switch row {
         case .pageZoom:
-            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            let cell = tableView.dequeueReusableCell(withIdentifier: CellID.zoom)
+                ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.zoom)
             var config = cell.defaultContentConfiguration()
             config.text = "网页缩放"
             config.secondaryText = "实时生效 · 轻点选全部档位"
@@ -233,6 +267,8 @@ final class MiniSettingsViewController: UITableViewController {
             config.image = UIImage(systemName: "textformat.size")
             cell.contentConfiguration = config
             cell.accessoryView = makeZoomAccessory()
+            cell.accessoryType = .none
+            cell.selectionStyle = .default
             return cell
 
         case .desktopMode:
@@ -243,7 +279,7 @@ final class MiniSettingsViewController: UITableViewController {
                 isOn: snapshot.prefersDesktopMode
             ) { [weak self] isOn in
                 self?.actions.onToggleDesktopMode(isOn)
-                self?.reloadSnapshot()
+                self?.reloadSnapshot(section: .currentApp)
             }
 
         case .defaultCollapsed:
@@ -253,8 +289,9 @@ final class MiniSettingsViewController: UITableViewController {
                 symbol: "rectangle.compress.vertical",
                 isOn: snapshot.defaultCollapsedHeader
             ) { [weak self] isOn in
-                self?.actions.onToggleDefaultCollapsed(isOn)
-                self?.reloadSnapshot()
+                guard let self else { return }
+                self.actions.onToggleDefaultCollapsed(isOn)
+                self.snapshot = self.actions.fetchSnapshot()
             }
 
         case .originalSite:
@@ -264,8 +301,9 @@ final class MiniSettingsViewController: UITableViewController {
                 symbol: "globe",
                 isOn: snapshot.isOriginalSite
             ) { [weak self] isOn in
-                self?.actions.onToggleOriginalSite(isOn)
-                self?.reloadSnapshot()
+                guard let self else { return }
+                self.actions.onToggleOriginalSite(isOn)
+                self.snapshot = self.actions.fetchSnapshot()
             }
         }
     }
@@ -275,12 +313,25 @@ final class MiniSettingsViewController: UITableViewController {
         case .autoCollapseOnScroll:
             return makeSwitchCell(
                 title: "滚动自动折叠顶栏",
-                subtitle: "下滑收起为贴边悬浮胶囊",
+                subtitle: "120Hz 跟手收起为贴边悬浮胶囊",
                 symbol: "arrow.up.and.down.text.horizontal",
                 isOn: snapshot.autoCollapseOnScroll
             ) { [weak self] isOn in
-                self?.actions.onToggleAutoCollapseOnScroll(isOn)
-                self?.reloadSnapshot()
+                guard let self else { return }
+                self.actions.onToggleAutoCollapseOnScroll(isOn)
+                self.snapshot = self.actions.fetchSnapshot()
+            }
+
+        case .pullToRefresh:
+            return makeSwitchCell(
+                title: "顶部下拉刷新",
+                subtitle: "在页面顶部下拉弹性刷新当前页",
+                symbol: "arrow.clockwise.circle",
+                isOn: snapshot.pullToRefreshEnabled
+            ) { [weak self] isOn in
+                guard let self else { return }
+                self.actions.onTogglePullToRefresh(isOn)
+                self.snapshot = self.actions.fetchSnapshot()
             }
 
         case .tabletAppRail:
@@ -290,8 +341,9 @@ final class MiniSettingsViewController: UITableViewController {
                 symbol: "sidebar.leading",
                 isOn: snapshot.prefersAppRail
             ) { [weak self] isOn in
-                self?.actions.onToggleAppRail(isOn)
-                self?.reloadSnapshot()
+                guard let self else { return }
+                self.actions.onToggleAppRail(isOn)
+                self.snapshot = self.actions.fetchSnapshot()
             }
 
         case .keepAwake:
@@ -301,48 +353,100 @@ final class MiniSettingsViewController: UITableViewController {
                 symbol: "sun.max",
                 isOn: snapshot.keepAwake
             ) { [weak self] isOn in
-                self?.actions.onToggleKeepAwake(isOn)
-                self?.reloadSnapshot()
+                guard let self else { return }
+                self.actions.onToggleKeepAwake(isOn)
+                self.snapshot = self.actions.fetchSnapshot()
             }
         }
     }
 
-    private func cellForMemoryPool(rowIndex: Int) -> UITableViewCell {
-        if rowIndex < snapshot.hotPlatforms.count {
-            let platform = snapshot.hotPlatforms[rowIndex]
+    private func cellForMemoryPool(row: MemoryRow, tableView: UITableView) -> UITableViewCell {
+        switch row {
+        case .capacitySelector:
+            let cell = tableView.dequeueReusableCell(withIdentifier: CellID.capacity)
+                ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.capacity)
+            var config = cell.defaultContentConfiguration()
+            config.text = "热驻留槽位上限"
+            config.secondaryText = snapshot.poolCapacity >= 3 ? "极速多开（3 槽）" : "均衡省内存（2 槽）"
+            config.secondaryTextProperties.color = .secondaryLabel
+            config.image = UIImage(systemName: "square.stack.3d.up")
+            cell.contentConfiguration = config
+            cell.selectionStyle = .none
+            cell.accessoryType = .none
+
+            let control = UISegmentedControl(items: MiniChromePreferences.validPoolCapacities.map { "\($0) 槽" })
+            control.selectedSegmentIndex = MiniChromePreferences.validPoolCapacities.firstIndex(of: snapshot.poolCapacity) ?? 0
+            control.addAction(UIAction { [weak self] action in
+                guard let seg = action.sender as? UISegmentedControl,
+                      MiniChromePreferences.validPoolCapacities.indices.contains(seg.selectedSegmentIndex) else { return }
+                let nextCap = MiniChromePreferences.validPoolCapacities[seg.selectedSegmentIndex]
+                MiniHaptics.selection()
+                self?.actions.onChangePoolCapacity(nextCap)
+                self?.reloadSnapshot(section: .memoryPool)
+            }, for: .valueChanged)
+            control.sizeToFit()
+            cell.accessoryView = control
+            return cell
+
+        case .hotApp(let platform):
             let isCurrent = platform == snapshot.platform
-            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            let cell = tableView.dequeueReusableCell(withIdentifier: CellID.standard)
+                ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.standard)
             var config = cell.defaultContentConfiguration()
             config.text = platform.title
-            config.secondaryText = isCurrent ? "前台活跃会话" : "后台热驻留 · 顶栏轻扫秒切"
+            config.secondaryText = isCurrent ? "前台活跃会话" : "后台热驻留 · 轻扫/快拂秒切"
             config.secondaryTextProperties.color = isCurrent ? .tintColor : .systemGreen
             config.image = ChatPlatformIcon.image(for: platform, size: 22)
             cell.contentConfiguration = config
             cell.selectionStyle = .none
+            cell.accessoryType = .none
 
             let dot = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 9))
             dot.layer.cornerRadius = 4.5
             dot.backgroundColor = isCurrent ? .tintColor : .systemGreen
             cell.accessoryView = dot
             return cell
-        }
 
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        let hasBackground = snapshot.backgroundHotCount > 0
-        var config = cell.defaultContentConfiguration()
-        config.text = hasBackground
-            ? "手动释放后台热会话（\(snapshot.backgroundHotCount) 个）"
-            : "无后台热会话可释放"
-        config.textProperties.color = hasBackground ? .systemRed : .tertiaryLabel
-        config.image = UIImage(systemName: "memorychip")
-        config.imageProperties.tintColor = hasBackground ? .systemRed : .tertiaryLabel
-        cell.contentConfiguration = config
-        cell.selectionStyle = hasBackground ? .default : .none
-        return cell
+        case .warmApp(let platform):
+            let cell = tableView.dequeueReusableCell(withIdentifier: CellID.standard)
+                ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.standard)
+            var config = cell.defaultContentConfiguration()
+            config.text = platform.title
+            config.secondaryText = "温态快照已释放内存 · 切回零白屏恢复"
+            config.secondaryTextProperties.color = .systemOrange
+            config.image = ChatPlatformIcon.image(for: platform, size: 22)
+            cell.contentConfiguration = config
+            cell.selectionStyle = .none
+            cell.accessoryType = .none
+
+            let dot = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 9))
+            dot.layer.cornerRadius = 4.5
+            dot.backgroundColor = .systemOrange
+            cell.accessoryView = dot
+            return cell
+
+        case .releaseBackground:
+            let cell = tableView.dequeueReusableCell(withIdentifier: CellID.standard)
+                ?? UITableViewCell(style: .default, reuseIdentifier: CellID.standard)
+            let hasBackground = snapshot.backgroundHotCount > 0
+            var config = cell.defaultContentConfiguration()
+            config.text = hasBackground
+                ? "手动释放后台热会话（\(snapshot.backgroundHotCount) 个）"
+                : "无后台热会话可释放"
+            config.textProperties.color = hasBackground ? .systemRed : .tertiaryLabel
+            config.image = UIImage(systemName: "memorychip")
+            config.imageProperties.tintColor = hasBackground ? .systemRed : .tertiaryLabel
+            cell.contentConfiguration = config
+            cell.accessoryView = nil
+            cell.accessoryType = .none
+            cell.selectionStyle = hasBackground ? .default : .none
+            return cell
+        }
     }
 
-    private func cellForShortcut(platform: ChatPlatform) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+    private func cellForShortcut(platform: ChatPlatform, tableView: UITableView) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: CellID.shortcut)
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.shortcut)
         var config = cell.defaultContentConfiguration()
         config.text = platform == snapshot.platform ? "\(platform.title) · 当前" : platform.title
         if copiedPlatform == platform {
@@ -354,6 +458,8 @@ final class MiniSettingsViewController: UITableViewController {
         }
         config.image = ChatPlatformIcon.image(for: platform, size: 22)
         cell.contentConfiguration = config
+        cell.accessoryType = .none
+        cell.selectionStyle = .default
 
         let copyIcon = UIImageView(
             image: UIImage(
@@ -366,8 +472,11 @@ final class MiniSettingsViewController: UITableViewController {
         return cell
     }
 
-    private func cellForMaintenance(row: MaintenanceRow) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+    private func cellForMaintenance(row: MaintenanceRow, tableView: UITableView) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: CellID.standard)
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.standard)
+        cell.accessoryView = nil
+        cell.selectionStyle = .default
         var config = cell.defaultContentConfiguration()
         switch row {
         case .login:
@@ -387,11 +496,13 @@ final class MiniSettingsViewController: UITableViewController {
             config.secondaryText = snapshot.hostDisplay
             config.secondaryTextProperties.color = .secondaryLabel
             config.image = UIImage(systemName: "trash")
+            cell.accessoryType = .none
         case .resetPermissions:
             config.text = "重置站点权限"
             config.secondaryText = "相机、麦克风与位置信息"
             config.secondaryTextProperties.color = .secondaryLabel
             config.image = UIImage(systemName: "hand.raised")
+            cell.accessoryType = .none
         case .checkUpdates:
             config.text = "查看版本与更新"
             config.image = UIImage(systemName: "arrow.down.app")
@@ -408,7 +519,8 @@ final class MiniSettingsViewController: UITableViewController {
         isOn: Bool,
         onChange: @escaping (Bool) -> Void
     ) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let cell = tableView.dequeueReusableCell(withIdentifier: CellID.toggle)
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: CellID.toggle)
         var config = cell.defaultContentConfiguration()
         config.text = title
         config.secondaryText = subtitle
@@ -416,6 +528,7 @@ final class MiniSettingsViewController: UITableViewController {
         config.image = UIImage(systemName: symbol)
         cell.contentConfiguration = config
         cell.selectionStyle = .none
+        cell.accessoryType = .none
 
         let toggle = UISwitch()
         toggle.isOn = isOn
@@ -440,8 +553,9 @@ final class MiniSettingsViewController: UITableViewController {
             guard let self else { return }
             let next = MiniPageZoom.step(from: self.snapshot.pageZoomLevel, delta: -1)
             self.actions.onChangePageZoom(next)
-            UISelectionFeedbackGenerator().selectionChanged()
-            self.reloadSnapshot()
+            MiniHaptics.selection()
+            self.snapshot = self.actions.fetchSnapshot()
+            self.tableView.reloadRows(at: [IndexPath(row: 0, section: Section.currentApp.rawValue)], with: .none)
         }, for: .touchUpInside)
 
         let valueButton = UIButton(type: .system)
@@ -463,8 +577,9 @@ final class MiniSettingsViewController: UITableViewController {
             guard let self else { return }
             let next = MiniPageZoom.step(from: self.snapshot.pageZoomLevel, delta: 1)
             self.actions.onChangePageZoom(next)
-            UISelectionFeedbackGenerator().selectionChanged()
-            self.reloadSnapshot()
+            MiniHaptics.selection()
+            self.snapshot = self.actions.fetchSnapshot()
+            self.tableView.reloadRows(at: [IndexPath(row: 0, section: Section.currentApp.rawValue)], with: .none)
         }, for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [minus, valueButton, plus])
@@ -508,16 +623,17 @@ final class MiniSettingsViewController: UITableViewController {
             break
 
         case .memoryPool:
-            if indexPath.row == snapshot.hotPlatforms.count && snapshot.backgroundHotCount > 0 {
+            let rows = memoryRows()
+            if rows.indices.contains(indexPath.row), case .releaseBackground = rows[indexPath.row], snapshot.backgroundHotCount > 0 {
                 actions.onReleaseBackgroundSessions()
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                reloadSnapshot()
+                MiniHaptics.success()
+                reloadSnapshot(section: .memoryPool)
             }
 
         case .shortcuts:
             let platform = ChatPlatform.allCases[indexPath.row]
             UIPasteboard.general.string = platform.shortcutURLString
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            MiniHaptics.success()
             copiedPlatform = platform
             copiedResetJob?.cancel()
             tableView.reloadSections(IndexSet(integer: Section.shortcuts.rawValue), with: .none)
@@ -593,7 +709,7 @@ private final class MiniPageZoomPickerViewController: UITableViewController {
         let target = indexPath.section == 0 ? MiniPageZoom.levels[indexPath.row] : MiniPageZoom.defaultLevel
         guard target != selectedLevel else { return }
         selectedLevel = target
-        UISelectionFeedbackGenerator().selectionChanged()
+        MiniHaptics.selection()
         onSelect(target)
         tableView.reloadData()
     }

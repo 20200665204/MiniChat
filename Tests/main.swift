@@ -180,10 +180,14 @@ var threePool = SessionPoolTracker(capacity: 3)
 _ = threePool.activate(.googlePhotos)
 _ = threePool.activate(.chatGPT)
 _ = threePool.activate(.antigravity)
+precondition(threePool.previousHot(from: .antigravity) == .chatGPT)
 precondition(threePool.hotNeighbor(from: .chatGPT, step: 1) == .antigravity)
 precondition(threePool.hotNeighbor(from: .antigravity, step: 1) == .googlePhotos)
 precondition(threePool.hotNeighbor(from: .googlePhotos, step: 1) == .chatGPT)
 precondition(threePool.hotNeighbor(from: .chatGPT, step: -1) == .googlePhotos)
+let shrunk = threePool.setCapacity(2, keeping: .antigravity)
+precondition(shrunk == [.googlePhotos] && threePool.activeOrder == [.antigravity, .chatGPT] && threePool.capacity == 2)
+precondition(ChatPlatform.allCases.allSatisfy { !$0.preconnectURLs.isEmpty })
 
 // Shortcut URL round-trip
 for platform in ChatPlatform.allCases {
@@ -226,6 +230,18 @@ precondition(MiniChromePreferences.prefersAppRail(in: prefDefaults) == true)
 MiniChromePreferences.setPrefersAppRail(false, in: prefDefaults)
 precondition(MiniChromePreferences.prefersAppRail(in: prefDefaults) == false)
 
+precondition(MiniChromePreferences.sessionPoolCapacity(in: prefDefaults) == 2)
+MiniChromePreferences.setSessionPoolCapacity(3, in: prefDefaults)
+precondition(MiniChromePreferences.sessionPoolCapacity(in: prefDefaults) == 3)
+MiniChromePreferences.setSessionPoolCapacity(99, in: prefDefaults)
+precondition(MiniChromePreferences.sessionPoolCapacity(in: prefDefaults) == 3)
+MiniChromePreferences.setSessionPoolCapacity(1, in: prefDefaults)
+precondition(MiniChromePreferences.sessionPoolCapacity(in: prefDefaults) == 2)
+
+precondition(MiniChromePreferences.pullToRefreshEnabled(in: prefDefaults) == true)
+MiniChromePreferences.setPullToRefreshEnabled(false, in: prefDefaults)
+precondition(MiniChromePreferences.pullToRefreshEnabled(in: prefDefaults) == false)
+
 let savedAnchor = MiniCapsuleAnchor(edge: .leading, ratio: 0.35)
 MiniChromePreferences.setCapsuleAnchor(savedAnchor, in: prefDefaults)
 let loadedAnchor = MiniChromePreferences.capsuleAnchor(in: prefDefaults)
@@ -261,7 +277,26 @@ precondition(MiniHeaderTone.classify(red: 1, green: 1, blue: 1, alpha: 1) == .li
 precondition(MiniHeaderTone.classify(red: 0.08, green: 0.08, blue: 0.1, alpha: 1) == .darkBackground)
 precondition(MiniHeaderTone.classify(red: 1, green: 1, blue: 1, alpha: 0.2) == nil)
 
-print("PASS: safe resume URLs, Antigravity pairing link parser, minichat:// deep links, LRU hot-swipe pool, page zoom, chrome preferences, capsule snapper and scroll collapse")
+// 120Hz dynamic toolbar continuous state machine
+var dyn = MiniDynamicToolbarState(maxHeight: 46, initiallyCollapsed: false)
+precondition(dyn.isExpanded && !dyn.isCollapsed && dyn.progress == 0)
+precondition(dyn.applyCompositorScroll(scrollY: 0, contentHeight: 2400, viewportHeight: 800) == nil)
+precondition(dyn.applyCompositorScroll(scrollY: 20, contentHeight: 2400, viewportHeight: 800) == 20)
+precondition(dyn.applyCompositorScroll(scrollY: 60, contentHeight: 2400, viewportHeight: 800) == 46)
+precondition(dyn.isCollapsed && dyn.snapTargetCollapsed(velocityY: 0, scrollY: 60) == true)
+precondition(dyn.applyCompositorScroll(scrollY: 36, contentHeight: 2400, viewportHeight: 800) == 22)
+precondition(dyn.snapTargetCollapsed(velocityY: -0.6, scrollY: 36) == false)
+precondition(dyn.snapTargetCollapsed(velocityY: 0.6, scrollY: 36) == true)
+precondition(dyn.applyCompositorScroll(scrollY: 8, contentHeight: 2400, viewportHeight: 800) == 0)
+precondition(dyn.isExpanded)
+precondition(dyn.applyInteractiveDelta(25) == 25)
+precondition(dyn.snapTargetCollapsed(velocityY: 0) == true)
+precondition(dyn.applyInteractiveDelta(-10) == 15)
+precondition(dyn.snapTargetCollapsed(velocityY: 0) == false)
+dyn.setMaxHeight(0)
+precondition(dyn.hiddenOffset == 0 && dyn.progress == 0)
+
+print("PASS: safe resume URLs, Antigravity pairing link parser, minichat:// deep links, LRU hot-swipe pool, page zoom, chrome preferences, capsule snapper, scroll collapse and 120Hz dynamic toolbar")
 
 // User agent policies across phone/tablet, chat/google apps and desktop mode
 for device in [ChatDevice.phone, .tablet] {

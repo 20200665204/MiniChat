@@ -69,25 +69,35 @@ private final class PopoverDismissProxy: NSObject, UIPopoverPresentationControll
 @MainActor
 final class GPTBrowserViewController: UIViewController {
     private let geckoView = GeckoView()
+    private let warmSnapshotView = UIImageView()
+    private let refreshOverlay = MiniOverscrollRefreshController()
     private let shell: ChatShell
     private var windowID = ""
     private var revision = 0
     private var refreshJob: DispatchWorkItem?
     private var webAppChromeJob: DispatchWorkItem?
     private var progressHideJob: DispatchWorkItem?
+    private var titleRefreshJob: DispatchWorkItem?
+    private var warmSnapshotFallbackJob: DispatchWorkItem?
+    private var formPriorityTask: Task<Void, Never>?
     private var pendingPromptCancels: [String: () -> Void] = [:]
     private var popoverProxy: PopoverDismissProxy?
     private var original = false
     private var automaticHistory = false
     private var userRequested = false
+    private var lastHistoryHash = ""
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var isChat: Bool { platform.usesEnhancedChatSurface && platform.chatPath(currentURL) != nil }
     private let progressView = UIProgressView(progressViewStyle: .bar)
+    private var progressTopConstraint: NSLayoutConstraint?
     let platform: ChatPlatform
     var switchPlatform: ((ChatPlatform) -> Void)?
     var swipeSwitchHotPlatform: ((Int) -> Bool)?
+    var quickSwitchPreviousHotPlatform: (() -> Bool)?
     var hotPlatformsProvider: (() -> [ChatPlatform])?
+    var warmPlatformsProvider: (() -> [ChatPlatform])?
     var poolCapacityProvider: (() -> Int)?
+    var changePoolCapacityHandler: ((Int) -> Void)?
     var releaseBackgroundSessionsHandler: (() -> Void)?
     var toggleAppRailHandler: ((Bool) -> Void)?
     var onChromeStateChanged: (() -> Void)?
@@ -96,10 +106,14 @@ final class GPTBrowserViewController: UIViewController {
     private let userAgentPolicy: GPTUserAgentPolicy
     private var prefersDesktopMode: Bool
     private var pageZoomLevel: Int
-    private var scrollCollapseTracker = MiniScrollCollapseTracker()
-    private var contentPanAnchorY: CGFloat = 0
+    private var dynamicToolbar: MiniDynamicToolbarState
+    private var lastZoomScale: CGFloat?
+    private var lastCompositorScrollY: CGFloat = 0
+    private var lastCompositorVelocity: CGFloat = 0
+    private var didReceiveCompositorScrollInCurrentTouch = false
+    private var isTouchHeldByPage = false
     private var contentPanLastY: CGFloat = 0
-    private var didTriggerCollapseInCurrentPan = false
+    private var isPanDrivingToolbar = false
     private var isAppRailOccupyingChrome = false
     private var hasDownloadsBadge = false
     private var active = false
@@ -115,6 +129,12 @@ final class GPTBrowserViewController: UIViewController {
     private var currentURL: URL
     private var resumeURL: URL?
     private var pendingLoadURL: URL?
+    private var savedWarmState: GeckoSessionState?
+    private var savedWarmSnapshot: UIImage?
+
+    var hasWarmRestorationData: Bool {
+        savedWarmSnapshot != nil || savedWarmState != nil
+    }
 
     var railShowsHistoryButton: Bool { platform.usesEnhancedChatSurface && shell.isInChatSurface }
     var railHistoryActive: Bool { shell.showsHistory }
@@ -142,6 +162,10 @@ final class GPTBrowserViewController: UIViewController {
         shell = ChatShell(platform: platform, device: device)
         shell.prefersDesktopMode = desktop
         shell.pageZoomLevel = zoom
+        dynamicToolbar = MiniDynamicToolbarState(
+            maxHeight: ChatDevice.standardHeaderHeight,
+            initiallyCollapsed: MiniChromePreferences.defaultCollapsed(for: platform)
+        )
         userAgentPolicy = agent
         prefersDesktopMode = desktop
         pageZoomLevel = zoom
@@ -160,6 +184,20 @@ final class GPTBrowserViewController: UIViewController {
         configureLayout()
         shell.onSwitch = { [weak self] in self?.switchPlatform?($0) }
         shell.onSwipeSwitchHot = { [weak self] in self?.swipeSwitchHotPlatform?($0) ?? false }
+        shell.onQuickSwitchPreviousHot = { [weak self] in self?.quickSwitchPreviousHotPlatform?() ?? false }
+        shell.onWillPresentSwitcher = { [weak self] in
+            guard let self else { return }
+            MiniRuntimeTuning.preconnectCandidates(
+                excluding: self.platform,
+                hotPlatforms: self.hotPlatformsProvider?() ?? [self.platform]
+            )
+        }
+        shell.onDynamicToolbarMetricsChanged = { [weak self] maxHeight, hiddenOffset, isAnimating in
+            self?.syncDynamicToolbarToGecko(maxHeight: maxHeight, hiddenOffset: hiddenOffset, isAnimating: isAnimating)
+        }
+        shell.onToneChanged = { [weak self] tone in
+            self?.refreshOverlay.updateRefreshTint(isDarkBackground: tone == .darkBackground)
+        }
         shell.onBack = { [weak self] in self?.goBack() }
         shell.onForward = { [weak self] in self?.goForward() }
         shell.onHome = { [weak self] in self?.returnHome() }
@@ -176,8 +214,13 @@ final class GPTBrowserViewController: UIViewController {
         shell.onPasteAntigravityLink = { [weak self] in self?.pasteAntigravityLink() }
         shell.onToggleAppRail = { [weak self] in self?.toggleAppRailHandler?($0) }
         shell.onStatusBarStyleChanged = { [weak self] in self?.setNeedsStatusBarAppearanceUpdate() }
-        shell.onHeaderCollapsedChanged = { [weak self] _ in self?.scrollCollapseTracker.reset() }
-        shell.onHistoryVisibilityChanged = { [weak self] in self?.onChromeStateChanged?() }
+        shell.onHeaderCollapsedChanged = { [weak self] collapsed in
+            self?.dynamicToolbar.setCollapsed(collapsed)
+        }
+        shell.onHistoryVisibilityChanged = { [weak self] in
+            self?.syncScrollToTopAvailability()
+            self?.onChromeStateChanged?()
+        }
         shell.history.settings = { [weak self] in self?.showSettings() }
         shell.history.newChat = { [weak self] in self?.newChat() }
         shell.history.website = { [weak self] in self?.setOriginal(true, history: true) }
@@ -196,16 +239,38 @@ final class GPTBrowserViewController: UIViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        formPriorityTask?.cancel()
+        titleRefreshJob?.cancel()
+        warmSnapshotFallbackJob?.cancel()
+        geckoView.interactionDelegate = nil
         session.close()
     }
 
     private func configureLayout() {
         geckoView.translatesAutoresizingMaskIntoConstraints = false
+        geckoView.clipsToBounds = true
+        geckoView.interactionDelegate = self
+
+        warmSnapshotView.translatesAutoresizingMaskIntoConstraints = false
+        warmSnapshotView.contentMode = .scaleAspectFill
+        warmSnapshotView.clipsToBounds = true
+        warmSnapshotView.isUserInteractionEnabled = false
+        warmSnapshotView.isHidden = true
+
         progressView.translatesAutoresizingMaskIntoConstraints = false
         progressView.isHidden = true
+
         view.addSubview(geckoView)
-        view.addSubview(progressView)
-        geckoView.clipsToBounds = true
+        view.addSubview(warmSnapshotView)
+        refreshOverlay.install(in: view, geckoView: geckoView)
+        refreshOverlay.isRefreshEnabled = MiniChromePreferences.pullToRefreshEnabled()
+        refreshOverlay.onTriggerRefresh = { [weak self] in
+            self?.reloadPage()
+        }
+        refreshOverlay.onScrollToTop = { [weak self] in
+            self?.handleStatusBarScrollToTop()
+        }
+
         let contentPan = UIPanGestureRecognizer(target: self, action: #selector(handleContentPan(_:)))
         contentPan.cancelsTouchesInView = false
         contentPan.delaysTouchesBegan = false
@@ -214,16 +279,30 @@ final class GPTBrowserViewController: UIViewController {
         contentPan.delegate = self
         geckoView.addGestureRecognizer(contentPan)
         view.keyboardLayoutGuide.followsUndockedKeyboard = false
+
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
         spinner.isUserInteractionEnabled = false
         spinner.accessibilityLabel = "正在打开 " + platform.title
         view.addSubview(spinner)
+        view.addSubview(progressView)
         shell.install(in: view, page: geckoView)
+
+        let progressTop = progressView.topAnchor.constraint(
+            equalTo: geckoView.topAnchor,
+            constant: shell.visibleHeaderHeight
+        )
+        progressTopConstraint = progressTop
+
         NSLayoutConstraint.activate([
+            warmSnapshotView.topAnchor.constraint(equalTo: geckoView.topAnchor),
+            warmSnapshotView.bottomAnchor.constraint(equalTo: geckoView.bottomAnchor),
+            warmSnapshotView.leadingAnchor.constraint(equalTo: geckoView.leadingAnchor),
+            warmSnapshotView.trailingAnchor.constraint(equalTo: geckoView.trailingAnchor),
+
             spinner.centerXAnchor.constraint(equalTo: geckoView.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: geckoView.centerYAnchor),
-            progressView.topAnchor.constraint(equalTo: geckoView.topAnchor),
+            progressTop,
             progressView.leadingAnchor.constraint(equalTo: geckoView.leadingAnchor),
             progressView.trailingAnchor.constraint(equalTo: geckoView.trailingAnchor)
         ])
@@ -234,13 +313,28 @@ final class GPTBrowserViewController: UIViewController {
         let frame = view.bounds.inset(by: view.safeAreaInsets)
         let wasVisible = shell.showsHistory
         shell.layout(width: frame.width, height: frame.height)
+        dynamicToolbar.setMaxHeight(shell.currentExpandedHeaderHeight, preserveCollapsed: shell.isCollapsed)
         if !wasVisible && shell.showsHistory { scheduleRefresh() }
-        if wasVisible != shell.showsHistory { onChromeStateChanged?() }
+        if wasVisible != shell.showsHistory {
+            syncScrollToTopAvailability()
+            onChromeStateChanged?()
+        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         shell.refreshAppearanceForTraitChange()
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            let isDark = traitCollection.userInterfaceStyle == .dark
+            refreshOverlay.updateRefreshTint(isDarkBackground: isDark)
+            if active && session.isOpen() && !waitingForPaint {
+                if platform.usesEnhancedChatSurface {
+                    scheduleRefresh(immediate: false, requested: false)
+                } else {
+                    scheduleWebAppChromeSync(delay: 0.14, followUp: false)
+                }
+            }
+        }
     }
 
     func syncHotPlatforms(_ platforms: [ChatPlatform]) {
@@ -249,8 +343,38 @@ final class GPTBrowserViewController: UIViewController {
 
     func setAppRailState(occupyingChrome: Bool, canShowRail: Bool) {
         isAppRailOccupyingChrome = occupyingChrome
-        scrollCollapseTracker.reset()
         shell.setAppRailState(occupyingChrome: occupyingChrome, canShowRail: canShowRail)
+        dynamicToolbar.setMaxHeight(shell.currentExpandedHeaderHeight, preserveCollapsed: shell.isCollapsed)
+    }
+
+    private func syncDynamicToolbarToGecko(maxHeight: CGFloat, hiddenOffset: CGFloat, isAnimating: Bool) {
+        let visibleHeight = max(0, maxHeight - hiddenOffset)
+        progressTopConstraint?.constant = visibleHeight
+        refreshOverlay.setVisibleTopBarHeight(visibleHeight)
+        guard session.isOpen() else { return }
+        session.setDynamicToolbarMaxHeight(maxHeight, minHeight: 0)
+        session.setContentOffsets(
+            top: -hiddenOffset,
+            bottom: 0,
+            topInset: maxHeight,
+            scrollTopInset: visibleHeight,
+            bottomInset: 0,
+            contentTranslationY: 0,
+            anchor: .topWhenAtTop,
+            isAnimating: isAnimating
+        )
+    }
+
+    private func syncScrollToTopAvailability() {
+        refreshOverlay.setScrollToTopActive(active && !view.isHidden && !shell.drawerVisible)
+    }
+
+    private func handleStatusBarScrollToTop() {
+        guard active, session.isOpen() else { return }
+        if shell.isCollapsed && !isAppRailOccupyingChrome {
+            shell.snapToolbar(collapsed: false, animated: true)
+        }
+        session.scrollTo(.zero, animated: true)
     }
 
     func toggleHistoryFromRail() {
@@ -276,6 +400,7 @@ final class GPTBrowserViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        refreshOverlay.syncBounds()
         syncViewport()
     }
 
@@ -361,6 +486,8 @@ final class GPTBrowserViewController: UIViewController {
         refreshJob = nil
         webAppChromeJob?.cancel()
         webAppChromeJob = nil
+        titleRefreshJob?.cancel()
+        titleRefreshJob = nil
         userRequested = false
         shell.history.endRefreshing()
     }
@@ -439,8 +566,14 @@ final class GPTBrowserViewController: UIViewController {
         let list = enabled && shell.showsHistory
         let drawer = shell.drawerVisible
         let dispatcher = GeckoEventDispatcherWrapper.lookup(byName: "chat-" + windowID)
-        let message: [String: Any?] = ["enabled": enabled, "list": list, "history": openingWebsite,
-                                       "path": platform.chatPath(url) ?? ""]
+        let sendHash = list && !requested ? lastHistoryHash : ""
+        let message: [String: Any?] = [
+            "enabled": enabled,
+            "list": list,
+            "history": openingWebsite,
+            "path": platform.chatPath(url) ?? "",
+            "hash": sendHash
+        ]
         // Dispatch on UIKit's main thread. The Gecko bridge can discard the
         // callback on a window change, so a missing reply must also time out.
         let finish: (String?) -> Void = { [weak self] raw in
@@ -453,11 +586,24 @@ final class GPTBrowserViewController: UIViewController {
             let state = reply?.state ?? .waiting
             if !enabled && !openingWebsite { return }
             if state == .ready { self.platform.rememberHome(url) }
-            if state == .signin { self.shell.history.reset() }
+            if state == .signin {
+                self.lastHistoryHash = ""
+                self.shell.history.reset()
+            }
             if list && (!self.shell.showsHistory || (drawer && !self.shell.drawerVisible)) { return }
+            let currentThread = self.platform.threadURL(url, on: url)
+            if list && reply?.unchanged == true {
+                self.shell.history.updateCurrentOnly(currentThread)
+                self.userRequested = false
+                self.shell.history.endRefreshing()
+                return
+            }
             let links = self.platform.links(reply?.rows ?? [], on: url)
             if list && !links.isEmpty {
-                self.shell.history.update(links, current: self.platform.threadURL(url, on: url))
+                if let hash = reply?.hash, !hash.isEmpty {
+                    self.lastHistoryHash = hash
+                }
+                self.shell.history.update(links, current: currentThread)
             }
             let step = SurfaceStep.next(state, attempt: attempt, list: list, hasLinks: !links.isEmpty,
                                         openingWebsite: openingWebsite, requested: requested)
@@ -488,7 +634,9 @@ final class GPTBrowserViewController: UIViewController {
 
     private func configureSession() {
         cancelRefresh()
-        scrollCollapseTracker.reset()
+        dynamicToolbar.resetScrollTracking()
+        refreshOverlay.reset()
+        lastHistoryHash = ""
         session.navigationDelegate = self
         session.progressDelegate = self
         session.contentDelegate = self
@@ -496,7 +644,8 @@ final class GPTBrowserViewController: UIViewController {
         session.permissionDelegate = self
         session.promptDelegate = self
         session.selectionActionDelegate = selectionController
-        let initialURL = pendingLoadURL ?? resumeURL ?? platform.initialURL()
+        let requestedURL = pendingLoadURL
+        let initialURL = requestedURL ?? resumeURL ?? platform.initialURL()
         pendingLoadURL = nil
         resumeURL = nil
         currentURL = initialURL
@@ -508,10 +657,97 @@ final class GPTBrowserViewController: UIViewController {
         geckoView.session = session
         session.setActive(true)
         session.setFocused(true)
+        session.setPriorityHint(false)
         lastOrientation = .unknown
         syncOrientation()
+        shell.resyncDynamicToolbarMetrics()
+        showWarmSnapshotIfAvailable()
         startWatchdog()
-        session.load(initialURL.absoluteString)
+
+        if requestedURL == nil,
+           !platform.usesEnhancedChatSurface,
+           let stateToRestore = savedWarmState {
+            savedWarmState = nil
+            session.restoreState(stateToRestore)
+        } else {
+            savedWarmState = nil
+            session.load(initialURL.absoluteString)
+        }
+    }
+
+    private func showWarmSnapshotIfAvailable() {
+        warmSnapshotFallbackJob?.cancel()
+        warmSnapshotFallbackJob = nil
+        guard let image = savedWarmSnapshot else {
+            warmSnapshotView.image = nil
+            warmSnapshotView.isHidden = true
+            return
+        }
+        warmSnapshotView.layer.removeAllAnimations()
+        warmSnapshotView.image = image
+        warmSnapshotView.alpha = 1
+        warmSnapshotView.isHidden = false
+        let fallback = DispatchWorkItem { [weak self] in
+            self?.dismissWarmSnapshot(animated: true)
+        }
+        warmSnapshotFallbackJob = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: fallback)
+    }
+
+    private func dismissWarmSnapshot(animated: Bool) {
+        warmSnapshotFallbackJob?.cancel()
+        warmSnapshotFallbackJob = nil
+        savedWarmSnapshot = nil
+        guard !warmSnapshotView.isHidden else {
+            warmSnapshotView.image = nil
+            return
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                self.warmSnapshotView.alpha = 0
+            } completion: { [weak self] _ in
+                self?.warmSnapshotView.isHidden = true
+                self?.warmSnapshotView.image = nil
+                self?.warmSnapshotView.alpha = 1
+            }
+        } else {
+            warmSnapshotView.isHidden = true
+            warmSnapshotView.image = nil
+            warmSnapshotView.alpha = 1
+        }
+    }
+
+    private func captureBackgroundWarmSnapshot() {
+        guard session.isOpen(), !waitingForPaint, geckoView.bounds.width > 1, geckoView.bounds.height > 1 else {
+            return
+        }
+        session.snapshot(scale: 0.5) { [weak self] image in
+            DispatchQueue.main.async {
+                guard let self, !self.active, let image else { return }
+                self.savedWarmSnapshot = image
+            }
+        }
+    }
+
+    private func prioritizeBackgroundFormDataIfNeeded() {
+        formPriorityTask?.cancel()
+        guard session.isOpen() else { return }
+        formPriorityTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.session.isOpen() else { return }
+            let hasDraft = (try? await self.session.containsFormData()) ?? false
+            guard !Task.isCancelled, !self.active, self.session.isOpen() else { return }
+            self.session.setPriorityHint(hasDraft)
+            if hasDraft {
+                try? await Task.sleep(nanoseconds: 180_000_000_000)
+                guard !Task.isCancelled, !self.active, self.session.isOpen() else { return }
+                self.session.setPriorityHint(false)
+            }
+        }
+    }
+
+    func flushSessionStateForBackground() async {
+        guard session.isOpen() else { return }
+        try? await session.flushSessionState()
     }
 
     @objc private func goBack() {
@@ -545,8 +781,8 @@ final class GPTBrowserViewController: UIViewController {
     }
 
     private func updateDownloadsItem() {
-        let summary = downloadStore.summary()
-        let highlighted = summary.activeCount > 0 || summary.hasUnviewedCompletedDownloads
+        let highlighted = downloadStore.hasHighlightBadge
+        guard highlighted != hasDownloadsBadge else { return }
         hasDownloadsBadge = highlighted
         shell.setDownloads(highlighted)
         onChromeStateChanged?()
@@ -573,6 +809,7 @@ final class GPTBrowserViewController: UIViewController {
         guard self.active != active else {
             if active {
                 shell.history.setPrivacyRedacted(false)
+                syncScrollToTopAvailability()
                 syncViewport()
             }
             return
@@ -580,37 +817,53 @@ final class GPTBrowserViewController: UIViewController {
         self.active = active
         if !active {
             cancelRefresh()
+            refreshOverlay.reset()
             shell.closeDrawer()
             if clearHistory {
+                lastHistoryHash = ""
                 shell.history.reset()
             } else {
                 shell.history.setPrivacyRedacted(true)
             }
             viewIfLoaded?.endEditing(true)
             lastOrientation = .unknown
-        }
-        if session.isOpen() {
-            session.setActive(active)
-            session.setFocused(active)
-        }
-        if active {
-            scrollCollapseTracker.reset()
-            shell.history.setPrivacyRedacted(false)
-            view.setNeedsLayout()
-            view.layoutIfNeeded()
-            syncViewport()
-            setNeedsStatusBarAppearanceUpdate()
-            onChromeStateChanged?()
-            if isChat && !waitingForPaint {
-                scheduleRefresh()
-            } else if !platform.usesEnhancedChatSurface && !waitingForPaint {
-                scheduleWebAppChromeSync(delay: 0.08, followUp: false)
+            if session.isOpen() {
+                captureBackgroundWarmSnapshot()
+                prioritizeBackgroundFormDataIfNeeded()
+                session.setFocused(false)
+                session.setActive(false)
             }
+            syncScrollToTopAvailability()
+            return
+        }
+
+        formPriorityTask?.cancel()
+        formPriorityTask = nil
+        if session.isOpen() {
+            session.setPriorityHint(false)
+            session.setActive(true)
+            session.setFocused(true)
+        }
+        dynamicToolbar.resetScrollTracking()
+        shell.history.setPrivacyRedacted(false)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        syncViewport()
+        syncScrollToTopAvailability()
+        shell.resyncDynamicToolbarMetrics()
+        setNeedsStatusBarAppearanceUpdate()
+        onChromeStateChanged?()
+        if isChat && !waitingForPaint {
+            scheduleRefresh()
+        } else if !platform.usesEnhancedChatSurface && !waitingForPaint {
+            scheduleWebAppChromeSync(delay: 0.08, followUp: false)
         }
     }
 
-    func suspendForMemoryPressure() {
+    func suspendForMemoryPressure(clearWarmSnapshot: Bool = false) {
         guard !active else { return }
+        formPriorityTask?.cancel()
+        formPriorityTask = nil
         cancelRefresh()
         cancelPendingPrompts(dismissAlert: true)
         if let modal = activeModalSession {
@@ -621,15 +874,30 @@ final class GPTBrowserViewController: UIViewController {
         watch = nil
         progressHideJob?.cancel()
         progressHideJob = nil
+        refreshOverlay.reset()
         shell.closeDrawer()
+        lastHistoryHash = ""
         shell.history.reset()
         shell.setPageBackgroundColor(nil, animated: false)
         shell.setSampledHeaderColor(nil, animated: false)
-        scrollCollapseTracker.reset()
+        dynamicToolbar.resetScrollTracking()
+
         if !platform.usesEnhancedChatSurface {
             resumeURL = platform.safeResumeURL(from: currentURL)
+            if !clearWarmSnapshot, policy.isPrimaryHost(currentURL), let state = session.currentSessionState {
+                savedWarmState = state
+            } else {
+                savedWarmState = nil
+            }
+        } else {
+            savedWarmState = nil
         }
+        if clearWarmSnapshot {
+            dismissWarmSnapshot(animated: false)
+        }
+
         if session.isOpen() {
+            session.setPriorityHint(false)
             geckoView.session = nil
             session.close()
         }
@@ -788,11 +1056,13 @@ final class GPTBrowserViewController: UIViewController {
                         prefersDesktopMode: false,
                         defaultCollapsedHeader: false,
                         autoCollapseOnScroll: false,
+                        pullToRefreshEnabled: true,
                         prefersAppRail: false,
                         keepAwake: false,
                         isInChat: false,
                         isOriginalSite: false,
                         hotPlatforms: [],
+                        warmPlatforms: [],
                         poolCapacity: 2,
                         hasActiveOrUnreadDownloads: false,
                         appVersion: "",
@@ -809,11 +1079,13 @@ final class GPTBrowserViewController: UIViewController {
                     prefersDesktopMode: self.prefersDesktopMode,
                     defaultCollapsedHeader: MiniChromePreferences.defaultCollapsed(for: self.platform),
                     autoCollapseOnScroll: MiniChromePreferences.autoCollapseOnScroll(),
+                    pullToRefreshEnabled: MiniChromePreferences.pullToRefreshEnabled(),
                     prefersAppRail: MiniChromePreferences.prefersAppRail(),
                     keepAwake: MiniIdleTimerCoordinator.shared.isUserKeepAwakeEnabled,
                     isInChat: self.isChat,
                     isOriginalSite: self.original,
                     hotPlatforms: self.hotPlatformsProvider?() ?? [self.platform],
+                    warmPlatforms: self.warmPlatformsProvider?() ?? [],
                     poolCapacity: self.poolCapacityProvider?() ?? 2,
                     hasActiveOrUnreadDownloads: self.hasDownloadsBadge,
                     appVersion: info?["CFBundleShortVersionString"] as? String ?? "",
@@ -835,13 +1107,20 @@ final class GPTBrowserViewController: UIViewController {
             },
             onToggleAutoCollapseOnScroll: { [weak self] enabled in
                 MiniChromePreferences.setAutoCollapseOnScroll(enabled)
-                self?.scrollCollapseTracker.reset()
+                self?.dynamicToolbar.resetScrollTracking()
+            },
+            onTogglePullToRefresh: { [weak self] enabled in
+                MiniChromePreferences.setPullToRefreshEnabled(enabled)
+                self?.refreshOverlay.isRefreshEnabled = enabled
             },
             onToggleAppRail: { [weak self] enabled in
                 self?.toggleAppRailHandler?(enabled)
             },
             onToggleKeepAwake: { enabled in
                 MiniIdleTimerCoordinator.shared.setUserKeepAwake(enabled)
+            },
+            onChangePoolCapacity: { [weak self] capacity in
+                self?.changePoolCapacityHandler?(capacity)
             },
             onReleaseBackgroundSessions: { [weak self] in
                 self?.releaseBackgroundSessionsHandler?()
@@ -1011,7 +1290,7 @@ extension GPTBrowserViewController: NavigationDelegate {
         let previous = currentURL
         currentURL = url
         cancelRefresh()
-        scrollCollapseTracker.reset()
+        dynamicToolbar.resetScrollTracking()
         if previous.host != url.host {
             shell.setSampledHeaderColor(nil, animated: false)
         }
@@ -1022,6 +1301,7 @@ extension GPTBrowserViewController: NavigationDelegate {
                 shell.isOriginalSite = false
             }
             if !isChat || platform.startPage(from: previous) != platform.startPage(from: url) {
+                lastHistoryHash = ""
                 shell.history.reset()
             }
             shell.setChat(isChat && !original)
@@ -1141,9 +1421,10 @@ extension GPTBrowserViewController: NavigationDelegate {
 extension GPTBrowserViewController: ProgressDelegate {
     func onPageStart(session: GeckoSession, url: String) {
         cancelRefresh()
-        scrollCollapseTracker.reset()
+        dynamicToolbar.resetScrollTracking()
         progressHideJob?.cancel()
         progressHideJob = nil
+        lastHistoryHash = ""
         shell.history.reset()
         if waitingForPaint { startWatchdog() }
         progressView.isHidden = false
@@ -1155,6 +1436,8 @@ extension GPTBrowserViewController: ProgressDelegate {
     }
 
     func onPageStop(session: GeckoSession, success: Bool) {
+        refreshOverlay.endRefreshingIfNeeded()
+        dismissWarmSnapshot(animated: true)
         if success {
             if platform.usesEnhancedChatSurface {
                 scheduleRefresh()
@@ -1255,58 +1538,169 @@ extension GPTBrowserViewController: UIGestureRecognizerDelegate {
         true
     }
 
+    private var isKeyboardVisibleForChrome: Bool {
+        view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom + 20
+    }
+
     @objc fileprivate func handleContentPan(_ recognizer: UIPanGestureRecognizer) {
         guard active,
               MiniChromePreferences.autoCollapseOnScroll(),
               !isAppRailOccupyingChrome,
-              !shell.drawerVisible else { return }
-
-        // 软键盘弹起时不触发手势自动折叠，避免调整输入框或光标时顶栏跳动
-        let keyboardVisible = view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom + 20
-        guard !keyboardVisible else { return }
+              !shell.drawerVisible,
+              !isKeyboardVisibleForChrome else {
+            isPanDrivingToolbar = false
+            return
+        }
 
         let t = recognizer.translation(in: geckoView)
         switch recognizer.state {
         case .began:
-            contentPanAnchorY = t.y
             contentPanLastY = t.y
-            didTriggerCollapseInCurrentPan = false
+            isPanDrivingToolbar = false
         case .changed:
             let stepY = t.y - contentPanLastY
             contentPanLastY = t.y
+            // 若 Gecko 合成器已接管本次主文档滚动，避免双通道叠加位移
+            guard !didReceiveCompositorScrollInCurrentTouch else { return }
             if abs(t.x) > abs(t.y) * 0.85 { return }
-
-            // 连续拖拽中途明显反向时重置锚点，允许一次触摸先收起再下拉呼出
-            let currentDelta = t.y - contentPanAnchorY
-            if (currentDelta < -12 && stepY > 8) || (currentDelta > 12 && stepY < -8) {
-                contentPanAnchorY = t.y
-                didTriggerCollapseInCurrentPan = false
-                return
+            // 仅在 SPA 内部滚动容器（或无主文档滚动场景）由手势 1:1 连续驱动动态顶栏
+            let delta = -stepY
+            if let nextOffset = dynamicToolbar.applyInteractiveDelta(delta) {
+                isPanDrivingToolbar = true
+                shell.applyInteractiveToolbarOffset(nextOffset)
             }
-            guard !didTriggerCollapseInCurrentPan else { return }
-            let vy = recognizer.velocity(in: geckoView).y
-            if !shell.isCollapsed && currentDelta <= -48 && vy < -60 {
-                didTriggerCollapseInCurrentPan = true
-                shell.setHeaderCollapsed(true, animated: true, persist: false)
-            } else if shell.isCollapsed && currentDelta >= 42 && vy > 60 {
-                didTriggerCollapseInCurrentPan = true
-                shell.setHeaderCollapsed(false, animated: true, persist: false)
-            }
+        case .ended, .cancelled, .failed:
+            guard isPanDrivingToolbar else { return }
+            isPanDrivingToolbar = false
+            guard !didReceiveCompositorScrollInCurrentTouch else { return }
+            let vy = -recognizer.velocity(in: geckoView).y / 1000
+            let targetCollapsed = dynamicToolbar.snapTargetCollapsed(velocityY: vy)
+            shell.snapToolbar(collapsed: targetCollapsed, animated: true)
         default:
-            didTriggerCollapseInCurrentPan = false
+            isPanDrivingToolbar = false
         }
+    }
+}
+
+extension GPTBrowserViewController: GeckoViewInteractionDelegate {
+    func touchSequenceDidBegin(_ sequenceID: UInt64) {
+        didReceiveCompositorScrollInCurrentTouch = false
+        isTouchHeldByPage = false
+        lastCompositorVelocity = 0
+        dynamicToolbar.resetScrollTracking()
+        refreshOverlay.beginPan(deviceCategory: 0)
+    }
+
+    func touchSequence(
+        _ sequenceID: UInt64,
+        didResolve inputHandling: GeckoInputHandling,
+        scrollableEdges: GeckoScrollableEdges,
+        overscrollAxes: GeckoOverscrollAxes,
+        isDefaultPrevented: Bool,
+        hitsVerticallyScrollableSubframe: Bool
+    ) {
+        isTouchHeldByPage = isDefaultPrevented || hitsVerticallyScrollableSubframe
+    }
+
+    func touchSequenceDidEnd(_ sequenceID: UInt64) {
+        refreshOverlay.endPan()
+        snapCompositorToolbarIfNeeded()
+    }
+
+    func trackpadScrollDidBegin(_ delta: CGPoint, deviceCategory: UInt) {
+        didReceiveCompositorScrollInCurrentTouch = false
+        refreshOverlay.beginPan(deviceCategory: deviceCategory)
+    }
+
+    func trackpadScrollDidUpdate(_ delta: CGPoint) {}
+
+    func trackpadScrollDidEnd() {
+        refreshOverlay.endPan()
+        snapCompositorToolbarIfNeeded()
+    }
+
+    func trackpadScrollDidCancel() {
+        refreshOverlay.endPan()
+        snapCompositorToolbarIfNeeded()
+    }
+
+    func rootOverscrollDidChange(_ overscroll: CGPoint) {
+        guard active,
+              MiniChromePreferences.pullToRefreshEnabled(),
+              !shell.drawerVisible,
+              !isKeyboardVisibleForChrome else { return }
+        refreshOverlay.updateOverscroll(overscroll)
+    }
+
+    func rootOverscrollDidEnd(withVelocity velocity: CGPoint) {
+        refreshOverlay.endOverscroll(velocity: velocity)
+    }
+
+    func compositorScrollPositionDidChange(
+        _ scrollY: Double,
+        zoom: Double,
+        contentHeight: Double,
+        viewportHeight: Double,
+        velocity: Double,
+        hasSnapPositions: Bool,
+        isSmoothScrolling: Bool
+    ) {
+        let zoomScale = CGFloat(zoom)
+        let isZooming = lastZoomScale.map { abs($0 - zoomScale) > 0.001 } ?? false
+        defer { lastZoomScale = zoomScale }
+        guard !isZooming || abs(zoomScale - 1) < 0.001 else { return }
+
+        let y = CGFloat(scrollY)
+        lastCompositorScrollY = y
+        lastCompositorVelocity = CGFloat(velocity)
+
+        guard active,
+              MiniChromePreferences.autoCollapseOnScroll(),
+              !shell.drawerVisible,
+              !isAppRailOccupyingChrome,
+              !isKeyboardVisibleForChrome else { return }
+
+        didReceiveCompositorScrollInCurrentTouch = true
+        if let nextOffset = dynamicToolbar.applyCompositorScroll(
+            scrollY: y,
+            contentHeight: CGFloat(contentHeight),
+            viewportHeight: CGFloat(viewportHeight)
+        ) {
+            shell.applyInteractiveToolbarOffset(nextOffset)
+        }
+    }
+
+    func compositorScrollDidEnd() {
+        snapCompositorToolbarIfNeeded()
+    }
+
+    func allowedEdgeSwipeDirections() -> GeckoEdgeSwipeDirections {
+        []
+    }
+
+    func edgeSwipeDidBegin(_ direction: GeckoEdgeSwipeDirections) {}
+    func edgeSwipeDidChange(_ translation: CGPoint, timestamp: TimeInterval) {}
+    func edgeSwipeDidEnd(_ timestamp: TimeInterval) {}
+    func edgeSwipeDidCancel() {}
+
+    private func snapCompositorToolbarIfNeeded() {
+        guard active,
+              MiniChromePreferences.autoCollapseOnScroll(),
+              !shell.drawerVisible,
+              !isAppRailOccupyingChrome,
+              !isKeyboardVisibleForChrome else { return }
+        guard !dynamicToolbar.isCollapsed && !dynamicToolbar.isExpanded else { return }
+        let targetCollapsed = dynamicToolbar.snapTargetCollapsed(
+            velocityY: lastCompositorVelocity,
+            scrollY: didReceiveCompositorScrollInCurrentTouch ? lastCompositorScrollY : nil
+        )
+        shell.snapToolbar(collapsed: targetCollapsed, animated: true)
     }
 }
 
 extension GPTBrowserViewController: ScrollDelegate {
     func onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
-        guard active,
-              MiniChromePreferences.autoCollapseOnScroll(),
-              !shell.drawerVisible,
-              !isAppRailOccupyingChrome else { return }
-        if let shouldCollapse = scrollCollapseTracker.update(scrollY: scrollY, isCollapsed: shell.isCollapsed) {
-            shell.setHeaderCollapsed(shouldCollapse, animated: true, persist: false)
-        }
+        // 120Hz 合成器滚动已由 GeckoViewInteractionDelegate 接管，避免主线程低频重复触发
     }
 }
 
@@ -1320,12 +1714,23 @@ extension GPTBrowserViewController: ContentDelegate {
     }
 
     func onTitleChange(session: GeckoSession, title: String) {
-        scheduleRefresh()
+        // 节流标题变化触发的历史同步，避免 AI 流式回答期间引发高频跨进程 IPC 风暴
+        guard platform.usesEnhancedChatSurface, active, isChat, !original, shell.showsHistory else { return }
+        titleRefreshJob?.cancel()
+        let job = DispatchWorkItem { [weak self] in
+            self?.titleRefreshJob = nil
+            self?.scheduleRefresh(immediate: false, requested: false)
+        }
+        titleRefreshJob = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: job)
     }
 
     func onCrash(session: GeckoSession) {
+        lastHistoryHash = ""
         shell.history.reset()
         shell.setSampledHeaderColor(nil, animated: false)
+        dismissWarmSnapshot(animated: false)
+        refreshOverlay.reset()
         cancelRefresh()
         cancelPendingPrompts(dismissAlert: true)
         watch?.cancel()
@@ -1343,6 +1748,8 @@ extension GPTBrowserViewController: ContentDelegate {
     }
     func onKill(session: GeckoSession) { onCrash(session: session) }
     func onFirstContentfulPaint(session: GeckoSession) {
+        dismissWarmSnapshot(animated: true)
+        refreshOverlay.endRefreshingIfNeeded()
         if platform.usesEnhancedChatSurface {
             scheduleRefresh()
         } else {

@@ -5,7 +5,6 @@ enum GPTUserAgentMode: Equatable {
     case standard
     case desktop
     case googleAuthentication
-    case googleMobileCompatibility
 }
 
 struct GPTUserAgentConfiguration: Equatable {

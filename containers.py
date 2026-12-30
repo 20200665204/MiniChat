@@ -29,10 +29,15 @@ CHECK = '''    if (miniGoogleContext &&
     }
 '''
 APPEND = '    window.document.documentElement.appendChild(browser);'
+CONTENT_EVENT_ANCHOR = '                pageshow: { mozSystemGroup: true },'
+CONTENT_EVENT_HOOK = (
+    '                pageshow: { mozSystemGroup: true },\n'
+    '                DOMContentLoaded: { mozSystemGroup: true },'
+)
 
 def patched(data, navigation):
     text = data.decode()
-    if text.count(ANCHOR) != 1 or text.count(APPEND) != 1 or not (
+    if text.count(ANCHOR) != 1 or text.count(APPEND) != 1 or text.count(CONTENT_EVENT_ANCHOR) != 1 or not (
         text.index(ANCHOR) < text.index('const browser = createBrowser(this.settings)') < text.index(APPEND)
     ):
         raise ValueError('GeckoView window initialization changed')
@@ -40,16 +45,33 @@ def patched(data, navigation):
         raise ValueError('GeckoView container API changed')
     bridge=(CLIENT/'PanelBridge.js').read_text(encoding='utf-8')
     hook='\n    try { installMiniChatPanel(window, browser, EventDispatcher); } catch { /* keep website available */ }'
-    return (text.replace(ANCHOR, CONFIG).replace(APPEND, CHECK + APPEND + hook)+'\n'+bridge).encode()
+    return (
+        text.replace(ANCHOR, CONFIG)
+            .replace(CONTENT_EVENT_ANCHOR, CONTENT_EVENT_HOOK)
+            .replace(APPEND, CHECK + APPEND + hook)
+        + '\n' + bridge
+    ).encode()
 
 def patched_actor(data):
     anchor='      case "GetFocusedInputMetrics":'
+    pageshow_anchor='      case "pageshow": {\n        this.receivedPageShow();\n        break;\n      }'
     text=data.decode()
-    if text.count(anchor)!=1 or 'receiveMessage(message)' not in text:
+    if text.count(anchor)!=1 or text.count(pageshow_anchor)!=1 or 'receiveMessage(message)' not in text:
         raise ValueError('GeckoView content actor changed')
     hook='      case "MiniChat:Surface":\n        return miniChatSurface(this, message.data);\n'
+    early_hook=(
+        '      case "DOMContentLoaded": {\n'
+        '        try { miniChatEarlyInject(this); } catch {}\n'
+        '        break;\n'
+        '      }\n'
+        '      case "pageshow": {\n'
+        '        this.receivedPageShow();\n'
+        '        try { miniChatEarlyInject(this); } catch {}\n'
+        '        break;\n'
+        '      }'
+    )
     code=(CLIENT/'ChatSurface.js').read_text(encoding='utf-8')
-    return (text.replace(anchor,hook+anchor)+'\n'+code).encode()
+    return (text.replace(anchor,hook+anchor).replace(pageshow_anchor,early_hook)+'\n'+code).encode()
 
 if __name__ == '__main__':
     import subprocess

@@ -154,4 +154,58 @@ private func testImmersiveAndAppRailLayout() {
         }
     }
     print("PASS: immersive collapsed header & iPad 54pt App Rail Auto Layout cases")
+    testOverlayDynamicToolbarLayout()
+}
+
+@MainActor
+private func testOverlayDynamicToolbarLayout() {
+    for device in [ChatDevice.phone, .tablet] {
+        let canvas = Canvas(frame: NSRect(x: 0, y: 0, width: 375, height: 812))
+        let root = Canvas(frame: canvas.frame)
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(canvas)
+        let page = NSView()
+        let bar = NSView()
+        let safe = NSLayoutGuide()
+        let keyboard = NSLayoutGuide()
+        for child in [page, bar] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            canvas.addSubview(child)
+        }
+        canvas.addLayoutGuide(safe)
+        canvas.addLayoutGuide(keyboard)
+        let kbTop = keyboard.topAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -20)
+        NSLayoutConstraint.activate([
+            canvas.leftAnchor.constraint(equalTo: root.leftAnchor),
+            canvas.topAnchor.constraint(equalTo: root.topAnchor),
+            canvas.widthAnchor.constraint(equalToConstant: 375),
+            canvas.heightAnchor.constraint(equalToConstant: 812),
+            safe.leftAnchor.constraint(equalTo: canvas.leftAnchor),
+            safe.rightAnchor.constraint(equalTo: canvas.rightAnchor),
+            safe.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 24),
+            safe.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -20),
+            keyboard.leftAnchor.constraint(equalTo: canvas.leftAnchor),
+            keyboard.rightAnchor.constraint(equalTo: canvas.rightAnchor),
+            keyboard.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+            kbTop,
+            bar.heightAnchor.constraint(equalToConstant: ChatDevice.standardHeaderHeight),
+        ])
+        device.constrain(
+            page,
+            inside: safe,
+            header: bar,
+            keyboard: keyboard,
+            constrainPhoneWidth: false,
+            overlayHeader: true
+        )
+        for overlap: CGFloat in [20, 260, 20] {
+            kbTop.constant = -overlap
+            root.layoutSubtreeIfNeeded()
+            precondition(!page.hasAmbiguousLayout)
+            precondition(abs(bar.frame.minY - 24) < 1 && abs(bar.frame.height - ChatDevice.standardHeaderHeight) < 1)
+            // Zero-reflow overlay: page stays anchored to safe.topAnchor while header translates over it
+            precondition(abs(page.frame.minY - 24) < 1 && abs(page.frame.maxY - (812 - max(20, overlap))) < 1)
+        }
+    }
+    print("PASS: zero-reflow overlay dynamic toolbar Auto Layout cases")
 }

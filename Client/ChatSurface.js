@@ -88,6 +88,135 @@ const miniStyles = {
   `
 };
 
+const miniSheetURIs = {
+  chatGPT: "data:text/css;charset=utf-8," + encodeURIComponent(miniStyles.chatGPT),
+  gemini: "data:text/css;charset=utf-8," + encodeURIComponent(miniStyles.gemini),
+  driveMobile: "data:text/css;charset=utf-8," + encodeURIComponent(miniStyles.driveMobile)
+};
+
+function stopMiniEarlyObserver(actor) {
+  if (actor.miniEarlyObserver) {
+    try { actor.miniEarlyObserver.disconnect(); } catch {}
+    actor.miniEarlyObserver = null;
+  }
+  if (actor.miniEarlyTimer && actor.contentWindow && typeof actor.contentWindow.clearTimeout === "function") {
+    try { actor.contentWindow.clearTimeout(actor.miniEarlyTimer); } catch {}
+  }
+  actor.miniEarlyTimer = null;
+}
+
+function loadMiniSheet(actor, utils, styleKey) {
+  const uri = miniSheetURIs[styleKey];
+  if (!uri || !utils) return;
+  if (actor.miniSheet === uri) return;
+  if (actor.miniSheet) {
+    try { utils.removeSheetUsingURIString(actor.miniSheet, utils.USER_SHEET); } catch {}
+    actor.miniSheet = null;
+  }
+  try {
+    utils.loadSheetUsingURIString(uri, utils.USER_SHEET);
+    actor.miniSheet = uri;
+  } catch { /* Keep site usable if sheet injection fails. */ }
+}
+
+function removeMiniSheet(actor, utils) {
+  if (!actor.miniSheet || !utils) return;
+  try { utils.removeSheetUsingURIString(actor.miniSheet, utils.USER_SHEET); } catch {}
+  actor.miniSheet = null;
+}
+
+function computeMiniRowsHash(rows) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const line = r.url + "\t" + r.title + "\t" + r.section + "\n";
+    for (let j = 0; j < line.length; j++) {
+      h ^= line.charCodeAt(j);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+  }
+  return rows.length + ":" + h.toString(36);
+}
+
+// 在 DOMContentLoaded / pageshow 早期本地同步挂载样式，消除等待 Swift IPC 导致的 FOUC 闪跳
+function miniChatEarlyInject(actor) {
+  const win = actor && actor.contentWindow;
+  const doc = win && win === win.top ? win.document : null;
+  if (!win || !doc || actor.miniOptOut === true) return;
+  const loc = doc.location;
+  if (!loc || loc.protocol !== "https:") return;
+  const utils = win.windowUtils;
+  if (!utils) return;
+
+  if (loc.origin === "https://drive.google.com" &&
+      /^\/drive\/(?:u\/\d+\/)?mobile(?:\/|$)/.test(loc.pathname)) {
+    normalizeDriveMobileTopBar(win, doc);
+    loadMiniSheet(actor, utils, "driveMobile");
+    return;
+  }
+
+  let provider = null;
+  if (loc.origin === "https://chatgpt.com" &&
+      /^\/(?:c\/[\w-]+|g\/[\w-]+(?:\/(?:c\/[\w-]+|project))?)?\/?$/.test(loc.pathname)) {
+    provider = "chatGPT";
+  } else if (loc.origin === "https://gemini.google.com" &&
+      /^\/(?:u\/\d+\/)?app(?:\/[\w-]+)?\/?$/.test(loc.pathname)) {
+    provider = "gemini";
+  }
+  if (!provider) return;
+
+  const excluded = 'article, [data-message-author-role], message-content, user-query';
+  const visible = el => el && !el.closest(excluded) && el.getClientRects().length > 0;
+  const composerSel = provider === "gemini"
+    ? 'rich-textarea [contenteditable=true], textarea[data-test-id="input-area"]'
+    : '#prompt-textarea';
+
+  const tryApply = () => {
+    if (actor.miniOptOut === true) {
+      stopMiniEarlyObserver(actor);
+      return true;
+    }
+    const signedOut = Boolean(doc.querySelector('input[type="password"]')) ||
+      Array.from(doc.querySelectorAll('[data-testid="login-button"], [data-testid="signup-button"], a[href*="accounts.google.com/ServiceLogin"]')).some(visible);
+    if (signedOut) {
+      stopMiniEarlyObserver(actor);
+      return true;
+    }
+    if (doc.querySelector(composerSel)) {
+      loadMiniSheet(actor, utils, provider);
+      stopMiniEarlyObserver(actor);
+      return true;
+    }
+    return false;
+  };
+
+  if (tryApply()) return;
+  if (actor.miniEarlyObserver || typeof win.MutationObserver !== "function" || !doc.documentElement) return;
+  let scheduled = false;
+  const observer = new win.MutationObserver(() => {
+    if (scheduled) return;
+    scheduled = true;
+    const run = () => {
+      scheduled = false;
+      tryApply();
+    };
+    if (typeof win.requestAnimationFrame === "function") {
+      win.requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  });
+  try {
+    observer.observe(doc.documentElement, { childList: true, subtree: true });
+    actor.miniEarlyObserver = observer;
+    if (typeof win.setTimeout === "function") {
+      actor.miniEarlyTimer = win.setTimeout(() => stopMiniEarlyObserver(actor), 2500);
+    }
+  } catch {
+    stopMiniEarlyObserver(actor);
+  }
+}
+
 function parseMiniCssRgba(raw) {
   if (typeof raw !== "string") return null;
   const m = raw.match(/rgba?\(\s*(\d+(?:\.\d+)?)\s*[\s,]\s*(\d+(?:\.\d+)?)\s*[\s,]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d+(?:\.\d+)?))?\s*\)/i);
@@ -176,7 +305,11 @@ function sampleMiniTopBarColor(win, doc) {
 function miniChatSurface(actor, options) {
   const win = actor.contentWindow;
   const doc = win && win === win.top ? win.document : null;
-  const result = (state, rows = [], bg = null) => (bg ? {state, rows, bg} : {state, rows});
+  const result = (state, rows = [], bg = null, extra = null) => {
+    const out = bg ? {state, rows, bg} : {state, rows};
+    if (extra) Object.assign(out, extra);
+    return out;
+  };
   if (!win || !doc) return result("waiting");
   const loc = doc.location;
   if (options.provider === "google") {
@@ -192,19 +325,12 @@ function miniChatSurface(actor, options) {
     const isDriveMobile = loc.origin === "https://drive.google.com" &&
       /^\/drive\/(?:u\/\d+\/)?mobile(?:\/|$)/.test(loc.pathname);
     if (actor.miniSheet && (!trustedGoogle || !isDriveMobile || !options.enabled)) {
-      try { utils.removeSheetUsingURIString(actor.miniSheet, utils.USER_SHEET); } catch {}
-      actor.miniSheet = null;
+      removeMiniSheet(actor, utils);
     }
     if (!trustedGoogle) return result("waiting");
     if (isDriveMobile && options.enabled) {
       normalizeDriveMobileTopBar(win, doc);
-      if (!actor.miniSheet) {
-        const uri = "data:text/css;charset=utf-8," + encodeURIComponent(miniStyles.driveMobile);
-        try {
-          utils.loadSheetUsingURIString(uri, utils.USER_SHEET);
-          actor.miniSheet = uri;
-        } catch {}
-      }
+      loadMiniSheet(actor, utils, "driveMobile");
     }
     return result("ready", [], sampleMiniTopBarColor(win, doc));
   }
@@ -223,9 +349,14 @@ function miniChatSurface(actor, options) {
   const composer = gem ? 'rich-textarea [contenteditable=true], textarea[data-test-id="input-area"]' : '#prompt-textarea';
   const ready = match && !signedOut && doc.querySelector(composer);
   const utils = win.windowUtils;
+  if (!options.enabled) {
+    actor.miniOptOut = true;
+    stopMiniEarlyObserver(actor);
+  } else {
+    actor.miniOptOut = false;
+  }
   if (actor.miniSheet && (!ready || !options.enabled)) {
-    utils.removeSheetUsingURIString(actor.miniSheet, utils.USER_SHEET);
-    actor.miniSheet = null;
+    removeMiniSheet(actor, utils);
   }
   if (!match) return result("waiting");
   if (signedOut) return result("signin");
@@ -247,12 +378,9 @@ function miniChatSurface(actor, options) {
     if (button.getAttribute("aria-expanded") !== "true") button.click();
     return result("site");
   }
-  if (ready && !actor.miniSheet) {
-    const uri = "data:text/css;charset=utf-8," + encodeURIComponent(miniStyles[options.provider]);
-    try {
-      utils.loadSheetUsingURIString(uri, utils.USER_SHEET);
-      actor.miniSheet = uri;
-    } catch { /* History can still load if a style is unsupported. */ }
+  if (ready) {
+    stopMiniEarlyObserver(actor);
+    loadMiniSheet(actor, utils, options.provider);
   }
   if (!options.list) return result(ready ? "ready" : "waiting", [], sampleMiniTopBarColor(win, doc));
   // A provider can render its history before mounting the composer.
@@ -292,8 +420,15 @@ function miniChatSurface(actor, options) {
       if (!title) continue;
       seen.add(url);
       rows.push({url, title, section});
-      if (rows.length >= 150) return result(ready || rows.length ? "ready" : "waiting", rows, sampleMiniTopBarColor(win, doc));
+      if (rows.length >= 150) break;
     }
+    if (rows.length >= 150) break;
   }
-  return result(ready || rows.length ? "ready" : "waiting", rows, sampleMiniTopBarColor(win, doc));
+  const state = ready || rows.length ? "ready" : "waiting";
+  const bg = sampleMiniTopBarColor(win, doc);
+  const hash = rows.length ? computeMiniRowsHash(rows) : "";
+  if (hash && typeof options.hash === "string" && options.hash === hash) {
+    return result(state, [], bg, { hash, unchanged: true });
+  }
+  return result(state, rows, bg, hash ? { hash } : null);
 }

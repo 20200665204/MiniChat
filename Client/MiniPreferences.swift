@@ -158,12 +158,15 @@ enum MiniCapsuleSnapper {
     }
 }
 
-// 顶栏折叠、滚动自动折叠、iPad App Rail 与胶囊位置偏好存储
+// 顶栏折叠、滚动自动折叠、iPad App Rail、内存池与胶囊位置偏好存储
 enum MiniChromePreferences {
     static let collapsedHeaderKeyPrefix = "MiniChat.collapsedHeader."
     static let autoCollapseOnScrollKey = "MiniChat.autoCollapseOnScroll"
     static let tabletAppRailKey = "MiniChat.tabletAppRailEnabled"
     static let floatingCapsuleAnchorKey = "MiniChat.floatingCapsuleAnchor"
+    static let sessionPoolCapacityKey = "MiniChat.sessionPoolCapacity"
+    static let pullToRefreshKey = "MiniChat.pullToRefreshEnabled"
+    static let validPoolCapacities = [2, 3]
 
     static func defaultCollapsed(
         for platform: ChatPlatform,
@@ -218,6 +221,145 @@ enum MiniChromePreferences {
         in defaults: UserDefaults = .standard
     ) {
         defaults.set(anchor.encoded, forKey: floatingCapsuleAnchorKey)
+    }
+
+    static func sessionPoolCapacity(in defaults: UserDefaults = .standard) -> Int {
+        let stored = defaults.integer(forKey: sessionPoolCapacityKey)
+        guard stored > 0 else { return 2 }
+        return min(max(stored, validPoolCapacities.first ?? 2), validPoolCapacities.last ?? 3)
+    }
+
+    static func setSessionPoolCapacity(
+        _ capacity: Int,
+        in defaults: UserDefaults = .standard
+    ) {
+        let clamped = min(max(capacity, validPoolCapacities.first ?? 2), validPoolCapacities.last ?? 3)
+        defaults.set(clamped, forKey: sessionPoolCapacityKey)
+    }
+
+    static func pullToRefreshEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: pullToRefreshKey) != nil else { return true }
+        return defaults.bool(forKey: pullToRefreshKey)
+    }
+
+    static func setPullToRefreshEnabled(
+        _ enabled: Bool,
+        in defaults: UserDefaults = .standard
+    ) {
+        defaults.set(enabled, forKey: pullToRefreshKey)
+    }
+}
+
+// 120Hz 连续动态顶栏位移状态机（跨平台可单测，供合成器滚动与 SPA 内滚手势共用）
+struct MiniDynamicToolbarState: Equatable {
+    private(set) var maxHeight: CGFloat
+    private(set) var hiddenOffset: CGFloat = 0
+    private(set) var lastScrollY: CGFloat?
+
+    init(maxHeight: CGFloat = 46, initiallyCollapsed: Bool = false) {
+        let clampedMax = max(0, maxHeight)
+        self.maxHeight = clampedMax
+        self.hiddenOffset = initiallyCollapsed ? clampedMax : 0
+    }
+
+    var progress: CGFloat {
+        guard maxHeight > 0 else { return 0 }
+        return min(max(hiddenOffset / maxHeight, 0), 1)
+    }
+
+    var isCollapsed: Bool {
+        guard maxHeight > 0 else { return false }
+        return hiddenOffset >= maxHeight - 0.5
+    }
+
+    var isExpanded: Bool {
+        hiddenOffset <= 0.5
+    }
+
+    mutating func setMaxHeight(_ newHeight: CGFloat, preserveCollapsed: Bool? = nil) {
+        let wasCollapsed = preserveCollapsed ?? isCollapsed
+        maxHeight = max(0, newHeight)
+        if maxHeight == 0 {
+            hiddenOffset = 0
+        } else if wasCollapsed {
+            hiddenOffset = maxHeight
+        } else {
+            hiddenOffset = min(hiddenOffset, maxHeight)
+        }
+        lastScrollY = nil
+    }
+
+    mutating func setCollapsed(_ collapsed: Bool) {
+        hiddenOffset = collapsed ? maxHeight : 0
+        lastScrollY = nil
+    }
+
+    mutating func resetScrollTracking() {
+        lastScrollY = nil
+    }
+
+    // 响应 Gecko 合成器 120Hz 绝对滚动位置，返回最新 hiddenOffset（无变化返回 nil）
+    mutating func applyCompositorScroll(
+        scrollY rawY: CGFloat,
+        contentHeight: CGFloat,
+        viewportHeight: CGFloat
+    ) -> CGFloat? {
+        guard maxHeight > 0 else { return nil }
+        let clampedY = max(0, rawY)
+        guard let previous = lastScrollY else {
+            lastScrollY = clampedY
+            return nil
+        }
+        let delta = clampedY - previous
+        lastScrollY = clampedY
+        guard abs(delta) > 0.01 else { return nil }
+
+        // 页面回到顶部附近自动展开顶栏
+        if clampedY <= 12 {
+            guard hiddenOffset > 0 else { return nil }
+            hiddenOffset = 0
+            return 0
+        }
+
+        // 页面总高度不足以顺畅滚动时保持展开，避免误收起顶栏
+        if contentHeight > 0, viewportHeight > 0, contentHeight <= viewportHeight + maxHeight * 0.5 {
+            return nil
+        }
+
+        // 避开底部回弹抖动，在接近底部时忽略向下误推
+        let maxScroll = max(0, contentHeight - viewportHeight)
+        if delta > 0, maxScroll > 0, clampedY >= maxScroll + 1 {
+            return nil
+        }
+
+        let next = min(max(hiddenOffset + delta, 0), maxHeight)
+        guard abs(next - hiddenOffset) > 0.01 else { return nil }
+        hiddenOffset = next
+        return next
+    }
+
+    // 响应 SPA 内滚容器手势的增量位移（向上推内容 delta > 0 隐藏顶栏，下拉 delta < 0 展开顶栏）
+    mutating func applyInteractiveDelta(_ delta: CGFloat) -> CGFloat? {
+        guard maxHeight > 0, abs(delta) > 0.01 else { return nil }
+        let next = min(max(hiddenOffset + delta, 0), maxHeight)
+        guard abs(next - hiddenOffset) > 0.01 else { return nil }
+        hiddenOffset = next
+        return next
+    }
+
+    // 滚动或触摸结束时决定吸附目标（true = 吸附收起，false = 吸附展开；velocityY > 0 代表上推隐藏方向）
+    func snapTargetCollapsed(velocityY: CGFloat = 0, scrollY: CGFloat? = nil) -> Bool {
+        guard maxHeight > 0 else { return false }
+        if let scrollY, scrollY <= 16 {
+            return false
+        }
+        if velocityY > 0.35 {
+            return true
+        }
+        if velocityY < -0.35 {
+            return false
+        }
+        return progress >= 0.45
     }
 }
 

@@ -61,7 +61,9 @@ def check_layout_support(data):
                    b'scene:openURLContexts:', b'MiniChat.pageZoom.', b'MiniChat.collapsedHeader.',
                    b'MiniChat.autoCollapseOnScroll', b'MiniChat.tabletAppRailEnabled',
                    b'MiniChat.floatingCapsuleAnchor', b'MiniSettingsViewController',
-                   b'MiniAppRailView'):
+                   b'MiniAppRailView', b'MiniChat.sessionPoolCapacity',
+                   b'MiniChat.pullToRefreshEnabled', b'MiniOverscrollRefreshController',
+                   b'extensions.update.enabled'):
         require(marker in data,'Recompile the device-aware client, missing '+marker.decode())
 
 def prepare_ui(tag):

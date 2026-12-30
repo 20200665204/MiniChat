@@ -8,10 +8,15 @@ public final class MiniScene: UIResponder, UIWindowSceneDelegate {
     public func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let ws = scene as? UIWindowScene else { return }
+        MiniRuntimeTuning.applyOnce()
+        let incomingURL = connectionOptions.urlContexts.first?.url
+        let launchPlatform = incomingURL.flatMap(MiniDeepLink.parse)?.platform ?? ChatPlatform.restored()
+        MiniRuntimeTuning.preconnect(platform: launchPlatform)
+
         let win = UIWindow(windowScene: ws)
         win.backgroundColor = .systemBackground
         let host = PlatformHost()
-        if let incomingURL = connectionOptions.urlContexts.first?.url {
+        if let incomingURL {
             host.handleDeepLink(incomingURL)
         }
         win.rootViewController = host
@@ -20,13 +25,18 @@ public final class MiniScene: UIResponder, UIWindowSceneDelegate {
     }
     public func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         guard let incomingURL = URLContexts.first?.url else { return }
+        if let link = MiniDeepLink.parse(incomingURL) {
+            MiniRuntimeTuning.preconnect(platform: link.platform)
+        }
         (window?.rootViewController as? PlatformHost)?.handleDeepLink(incomingURL)
     }
     public func sceneDidBecomeActive(_ scene: UIScene) {
         (window?.rootViewController as? PlatformHost)?.activate(true)
     }
     public func sceneDidEnterBackground(_ scene: UIScene) {
-        (window?.rootViewController as? PlatformHost)?.activate(false)
+        let host = window?.rootViewController as? PlatformHost
+        host?.activate(false)
+        host?.prepareForBackground()
     }
 }
 

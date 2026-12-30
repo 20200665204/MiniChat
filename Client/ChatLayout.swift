@@ -32,10 +32,13 @@ enum ChatDevice {
 
     // The column is inset on the leading edge only for a pinned sidebar.
     // A drawer overlays the page without changing its viewport.
+    // When overlayHeader is true, the page stays pinned to column.topAnchor so
+    // GeckoView's dynamic toolbar API translates the page smoothly without reflow.
     @MainActor
     func constrain(_ page: ChatView, inside column: ChatGuide,
                    header: ChatView, keyboard: ChatGuide,
-                   constrainPhoneWidth: Bool = true) {
+                   constrainPhoneWidth: Bool = true,
+                   overlayHeader: Bool = false) {
         let fill = page.widthAnchor.constraint(equalTo: column.widthAnchor)
         let rest = page.bottomAnchor.constraint(equalTo: column.bottomAnchor)
         fill.priority = .defaultHigh
@@ -47,7 +50,7 @@ enum ChatDevice {
             page.centerXAnchor.constraint(equalTo: column.centerXAnchor),
             page.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor),
             fill,
-            page.topAnchor.constraint(equalTo: header.bottomAnchor),
+            page.topAnchor.constraint(equalTo: overlayHeader ? column.topAnchor : header.bottomAnchor),
             page.bottomAnchor.constraint(lessThanOrEqualTo: column.bottomAnchor),
             page.bottomAnchor.constraint(lessThanOrEqualTo: keyboard.topAnchor),
             rest

@@ -8,11 +8,12 @@ final class PlatformHost: UIViewController {
     private let contentContainer = UIView()
     private var railWidthConstraint: NSLayoutConstraint!
     private var pages: [ChatPlatform: GPTBrowserViewController] = [:]
-    private var pool = SessionPoolTracker(capacity: 2)
+    private var pool = SessionPoolTracker(capacity: MiniChromePreferences.sessionPoolCapacity())
     private var selected: ChatPlatform?
     private var pendingDeepLink: URL?
     private var canShowAppRail = false
     private var isAppRailActive = false
+    private var backgroundPersistTask: UIBackgroundTaskIdentifier = .invalid
 
     override var childForStatusBarStyle: UIViewController? {
         selected.flatMap { pages[$0] }
@@ -21,7 +22,10 @@ final class PlatformHost: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        GPTFilePicker.cleanupStaleUploads()
+        MiniRuntimeTuning.applyOnce()
+        DispatchQueue.global(qos: .utility).async {
+            GPTFilePicker.cleanupStaleUploads()
+        }
         configureLayout()
         if let url = pendingDeepLink {
             pendingDeepLink = nil
@@ -80,12 +84,9 @@ final class PlatformHost: UIViewController {
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
-        let evicted = pool.evictBackground(keeping: selected)
-        for platform in evicted where platform != selected {
-            pages[platform]?.suspendForMemoryPressure()
-        }
+        _ = pool.evictBackground(keeping: selected)
         for (platform, controller) in pages where platform != selected {
-            controller.suspendForMemoryPressure()
+            controller.suspendForMemoryPressure(clearWarmSnapshot: true)
         }
         broadcastHotState()
     }
@@ -164,15 +165,56 @@ final class PlatformHost: UIViewController {
         return true
     }
 
-    private func releaseBackgroundSessions() {
-        let evicted = pool.evictBackground(keeping: selected)
-        for platform in evicted where platform != selected {
-            pages[platform]?.suspendForMemoryPressure()
+    private func quickSwitchPreviousHot() -> Bool {
+        guard let current = selected,
+              let target = pool.previousHot(from: current) else {
+            return false
         }
+        select(target)
+        return true
+    }
+
+    private func updatePoolCapacity(_ newCapacity: Int) {
+        MiniChromePreferences.setSessionPoolCapacity(newCapacity)
+        let evicted = pool.setCapacity(MiniChromePreferences.sessionPoolCapacity(), keeping: selected)
+        for dropped in evicted where dropped != selected {
+            pages[dropped]?.suspendForMemoryPressure()
+        }
+        broadcastHotState()
+    }
+
+    private func releaseBackgroundSessions() {
+        _ = pool.evictBackground(keeping: selected)
         for (platform, controller) in pages where platform != selected {
             controller.suspendForMemoryPressure()
         }
         broadcastHotState()
+    }
+
+    private func warmPlatformsList() -> [ChatPlatform] {
+        ChatPlatform.allCases.filter { platform in
+            !pool.isHot(platform) && pages[platform]?.hasWarmRestorationData == true
+        }
+    }
+
+    func prepareForBackground() {
+        guard backgroundPersistTask == .invalid else { return }
+        let controllers = Array(pages.values)
+        backgroundPersistTask = UIApplication.shared.beginBackgroundTask(withName: "MiniChatSessionPersist") { [weak self] in
+            self?.endBackgroundPersistTask()
+        }
+        Task { @MainActor [weak self] in
+            defer { self?.endBackgroundPersistTask() }
+            for controller in controllers {
+                await controller.flushSessionStateForBackground()
+            }
+        }
+    }
+
+    private func endBackgroundPersistTask() {
+        guard backgroundPersistTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundPersistTask)
+        backgroundPersistTask = .invalid
     }
 
     private func broadcastHotState() {
@@ -206,6 +248,8 @@ final class PlatformHost: UIViewController {
             return
         }
 
+        MiniRuntimeTuning.preconnect(platform: platform)
+
         if let old = currentPage() {
             guard force || old.presentedViewController == nil else { return }
             old.activate(false, clearHistory: true)
@@ -226,8 +270,11 @@ final class PlatformHost: UIViewController {
             pages[platform] = next
             next.switchPlatform = { [weak self] in self?.select($0) }
             next.swipeSwitchHotPlatform = { [weak self] in self?.swipeSwitchHot(step: $0) ?? false }
+            next.quickSwitchPreviousHotPlatform = { [weak self] in self?.quickSwitchPreviousHot() ?? false }
             next.hotPlatformsProvider = { [weak self] in self?.pool.activeOrder ?? [] }
+            next.warmPlatformsProvider = { [weak self] in self?.warmPlatformsList() ?? [] }
             next.poolCapacityProvider = { [weak self] in self?.pool.capacity ?? 2 }
+            next.changePoolCapacityHandler = { [weak self] in self?.updatePoolCapacity($0) }
             next.releaseBackgroundSessionsHandler = { [weak self] in self?.releaseBackgroundSessions() }
             next.toggleAppRailHandler = { [weak self] enabled in self?.setAppRailEnabled(enabled, animated: true) }
             next.onChromeStateChanged = { [weak self] in self?.refreshAppRail() }

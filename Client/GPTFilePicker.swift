@@ -395,16 +395,21 @@ final class GPTFilePicker: NSObject {
         }
     }
 
-    private func stage(image: UIImage) -> [String: Any]? {
-        Self.cleanupStaleUploads()
-        let root = Self.makeStagingDirectory()
-        let allocator = UploadNameAllocator()
-        do {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            guard let path = Self.writeImage(image, root: root, allocator: allocator) else { return nil }
-            return ["files": [path]]
-        } catch {
-            return nil
+    private func stage(image: UIImage) {
+        showStagingOverlay("正在准备照片…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            Self.cleanupStaleUploads()
+            let root = Self.makeStagingDirectory()
+            let allocator = UploadNameAllocator()
+            var result: [String: Any]?
+            if (try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)) != nil,
+               let path = Self.writeImage(image, root: root, allocator: allocator) {
+                result = ["files": [path]]
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.hideStagingOverlay()
+                self?.finish(result)
+            }
         }
     }
 
@@ -414,7 +419,9 @@ final class GPTFilePicker: NSObject {
             return
         }
         showStagingOverlay(results.count > 1 ? "正在准备 \(results.count) 项媒体…" : "正在准备媒体…")
-        Self.cleanupStaleUploads()
+        DispatchQueue.global(qos: .utility).async {
+            Self.cleanupStaleUploads()
+        }
         let root = Self.makeStagingDirectory()
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -541,7 +548,7 @@ extension GPTFilePicker: UIImagePickerControllerDelegate, UINavigationController
             } else if let imageURL {
                 self?.stageDocuments(urls: [imageURL])
             } else if let image {
-                self?.finish(self?.stage(image: image))
+                self?.stage(image: image)
             } else {
                 self?.finish(nil)
             }

@@ -172,7 +172,7 @@ final class MiniAppRailView: UIView {
             for platform in ChatPlatform.allCases where platform.group == group {
                 let button = RailAppButton(platform: platform)
                 button.addAction(UIAction { [weak self] _ in
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    MiniHaptics.selection()
                     self?.onSelectPlatform?(platform)
                 }, for: .touchUpInside)
                 appButtons[platform] = button
@@ -223,7 +223,7 @@ final class MiniAppRailView: UIView {
         collapseButton.setImage(UIImage(systemName: "arrow.left.to.line", withConfiguration: cfg), for: .normal)
         collapseButton.accessibilityLabel = "收起左侧应用栏"
         collapseButton.addAction(UIAction { [weak self] _ in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            MiniHaptics.light()
             self?.onCollapseRail?()
         }, for: .touchUpInside)
 

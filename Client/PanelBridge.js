@@ -19,7 +19,8 @@ function installMiniChatPanel(host, browser, dispatchers) {
         if (!actor) return null;
         const result = await actor.sendQuery(event, {
           provider, path: data?.path, enabled: data?.enabled === true,
-          list: data?.list === true, history: data?.history === true
+          list: data?.list === true, history: data?.history === true,
+          hash: typeof data?.hash === "string" ? data.hash : ""
         });
         return top === browser.browsingContext.currentWindowGlobal && Array.isArray(result?.rows) ? result : null;
       };

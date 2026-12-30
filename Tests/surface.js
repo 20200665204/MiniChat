@@ -4,7 +4,9 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const [chrome,actor]=process.argv.slice(2).map(x=>fs.readFileSync(x,"utf8"));
 assert(chrome.includes("installMiniChatPanel(window, browser, EventDispatcher)"));
+assert(chrome.includes("DOMContentLoaded: { mozSystemGroup: true }"));
 assert(actor.includes("return miniChatSurface(this, message.data)"));
+assert(actor.includes("miniChatEarlyInject(this)"));
 const ctx=vm.createContext({});
 vm.runInContext(chrome.slice(chrome.indexOf("function installMiniChatPanel(")),ctx);
 vm.runInContext(actor.slice(actor.indexOf("const miniStyles =")),ctx);
@@ -47,6 +49,10 @@ for (const provider of ["gemini","chatGPT"]) {
   const {query,state,origin,path,win,document}=example(provider);
   const initial=query();
   assert.equal(initial.rows.length,3);
+  assert(typeof initial.hash === "string" && initial.hash.startsWith("3:"));
+  const cached=query({hash:initial.hash});
+  assert.equal(cached.unchanged,true);
+  assert.equal(cached.rows.length,0);
   assert.equal(initial.rows[0].url,origin+path);
   assert.equal(initial.rows[0].title,"茶叶 做法");
   assert.equal(initial.rows[0].section,"今天");
@@ -138,13 +144,26 @@ for (const provider of ["gemini","chatGPT"]) {
   };
   driveWin.top=driveWin;
   const driveActor={contentWindow:driveWin};
-  const driveReply=ctx.miniChatSurface(driveActor,{provider:"google",enabled:true,list:false});
+  ctx.miniChatEarlyInject(driveActor);
   assert.equal(barAttr,"1");
+  assert.equal(driveSheets,1);
+  const driveReply=ctx.miniChatSurface(driveActor,{provider:"google",enabled:true,list:false});
   assert.equal(driveSheets,1);
   assert.deepEqual(Array.from(driveReply.bg),[248,250,253]);
   driveDoc.location={protocol:"https:",hostname:"accounts.google.com",origin:"https://accounts.google.com",pathname:"/signin"};
   assert.equal(ctx.miniChatSurface(driveActor,{provider:"google",enabled:true,list:false}).state,"waiting");
   assert.equal(driveSheets,0);
 
-  console.log("PASS: delayed history and sign-in, site fallback, isolated named panel, Drive mobile normalization & top-bar color sampling, login and iframe exclusions");
+  // Verify early zero-FOUC chat injection respects signed-out guard & opt-out flag
+  const early = example("chatGPT");
+  const earlyActor = { contentWindow: early.win };
+  early.win.document.location.protocol = "https:";
+  ctx.miniChatEarlyInject(earlyActor);
+  assert.equal(early.state.loaded, 1);
+  const optOutActor = { contentWindow: early.win, miniOptOut: true };
+  early.state.loaded = 0;
+  ctx.miniChatEarlyInject(optOutActor);
+  assert.equal(early.state.loaded, 0);
+
+  console.log("PASS: delayed history and sign-in, site fallback, hash diff, early zero-FOUC injection, isolated named panel, Drive mobile normalization & top-bar color sampling, login and iframe exclusions");
 })().catch(e=>{console.error(e);process.exitCode=1});

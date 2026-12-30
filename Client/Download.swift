@@ -29,13 +29,21 @@ struct ExternalResponseInfo {
         stream.open()
         output.open()
         defer { stream.close(); output.close() }
-        var bytes = [UInt8](repeating: 0, count: 65536)
+        let bufferSize = 262_144
+        var bytes = [UInt8](repeating: 0, count: bufferSize)
         var count: Int64 = 0
+        var lastReportAt: CFAbsoluteTime = 0
         while true {
             if isCancelled() { return false }
-            let n = stream.read(&bytes, maxLength: 65536)
+            let n = stream.read(&bytes, maxLength: bufferSize)
             if isCancelled() { return false }
-            if n <= 0 { return n == 0 && count > 0 }
+            if n <= 0 {
+                if n == 0 && count > 0 {
+                    progress(count)
+                    return true
+                }
+                return false
+            }
             var offset = 0
             while offset < n {
                 if isCancelled() { return false }
@@ -44,7 +52,11 @@ struct ExternalResponseInfo {
                 offset += wrote
             }
             count += Int64(n)
-            progress(count)
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastReportAt >= 0.1 {
+                lastReportAt = now
+                progress(count)
+            }
         }
     }
 }
